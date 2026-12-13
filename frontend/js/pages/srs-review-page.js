@@ -9903,11 +9903,6 @@ export class SrsReviewController {
     this.readingTrackMuted = false;
     this.readingActiveTrack = null;
     this._readingTrackHandlers = null;
-    this._onMediaDeviceChange = () => {
-      if (this.activeMode === 'reading') {
-        this.refreshReadingMicDevices().catch(() => {});
-      }
-    };
 
     // Backward compatibility fields
     this.mode = 'DUE_CARDS';
@@ -10154,8 +10149,6 @@ export class SrsReviewController {
       readingPromptMeaning: document.getElementById('readingPromptMeaning'),
       readingStateReady: document.getElementById('readingStateReady'),
       btnReadingStartRecord: document.getElementById('btnReadingStartRecord'),
-      readingMicDeviceWrapper: document.getElementById('readingMicDeviceWrapper'),
-      readingMicSelect: document.getElementById('readingMicSelect'),
       readingStateRecording: document.getElementById('readingStateRecording'),
       readingRecordDuration: document.getElementById('readingRecordDuration'),
       readingLiveMeterBar: document.getElementById('readingLiveMeterBar'),
@@ -10605,19 +10598,6 @@ export class SrsReviewController {
       this.dom.btnReadingPlayErrorAudio.addEventListener('click', () => this.playUserRecordedAudio());
     }
 
-    if (this.dom.readingMicSelect) {
-      this.dom.readingMicSelect.addEventListener('change', () => {
-        const chosenId = this.dom.readingMicSelect.value || '';
-        this.selectedMicDeviceId = chosenId;
-        try {
-          if (typeof localStorage !== 'undefined') {
-            if (chosenId) localStorage.setItem('srs_reading_mic_device_id', chosenId);
-            else localStorage.removeItem('srs_reading_mic_device_id');
-          }
-        } catch (_) {}
-      });
-    }
-
     if (this.dom.btnReadingRecordAgain) {
       this.dom.btnReadingRecordAgain.addEventListener('click', () => {
         this.resetReadingAttemptToReady();
@@ -10648,9 +10628,6 @@ export class SrsReviewController {
     window.addEventListener('keydown', this.onKeydown);
     window.addEventListener('popstate', this.onPopState);
     window.addEventListener('beforeunload', this.onUnload);
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
-      navigator.mediaDevices.addEventListener('devicechange', this._onMediaDeviceChange);
-    }
   }
 
   /**
@@ -14634,7 +14611,6 @@ export class SrsReviewController {
 
     // Switch to State A (Ready)
     this.setReadingState('ready');
-    this.refreshReadingMicDevices().catch(() => {});
   }
 
   /**
@@ -14664,56 +14640,6 @@ export class SrsReviewController {
         });
       }
     });
-  }
-
-  /**
-   * Populates available audio input devices so learners on multi-mic Windows setups
-   * can switch away from muted/virtual inputs.
-   */
-  async refreshReadingMicDevices() {
-    if (!this.dom?.readingMicDeviceWrapper || !this.dom?.readingMicSelect) return;
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
-      return;
-    }
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const inputs = devices.filter(d => d && d.kind === 'audioinput');
-      const labeledInputs = inputs.filter(d => d.label && d.label.trim().length > 0);
-      if (labeledInputs.length === 0) {
-        this.dom.readingMicDeviceWrapper.classList.add('d-none');
-        return;
-      }
-
-      let savedId = this.selectedMicDeviceId || '';
-      if (!savedId && typeof localStorage !== 'undefined') {
-        savedId = localStorage.getItem('srs_reading_mic_device_id') || '';
-      }
-
-      const selectEl = this.dom.readingMicSelect;
-      while (selectEl.firstChild) {
-        selectEl.removeChild(selectEl.firstChild);
-      }
-
-      const optDefault = document.createElement('option');
-      optDefault.value = '';
-      optDefault.textContent = 'Mặc định trình duyệt';
-      selectEl.appendChild(optDefault);
-
-      let hasSaved = false;
-      labeledInputs.forEach((dev, idx) => {
-        const opt = document.createElement('option');
-        opt.value = dev.deviceId || '';
-        opt.textContent = dev.label.trim() || `Micro ${idx + 1}`;
-        if (savedId && opt.value === savedId) {
-          hasSaved = true;
-        }
-        selectEl.appendChild(opt);
-      });
-
-      selectEl.value = hasSaved ? savedId : '';
-      this.selectedMicDeviceId = selectEl.value;
-      this.dom.readingMicDeviceWrapper.classList.remove('d-none');
-    } catch (_) {}
   }
 
   /**
@@ -14774,19 +14700,12 @@ export class SrsReviewController {
     }
 
     try {
-      let chosenId = this.selectedMicDeviceId || '';
-      if (!chosenId && this.dom?.readingMicSelect) {
-        chosenId = this.dom.readingMicSelect.value || '';
-      }
       // Disable aggressive WebRTC echoCancellation / noiseSuppression so short single-syllable Mandarin tones aren't suppressed
       const rawConstraints = {
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: true
       };
-      if (chosenId) {
-        rawConstraints.deviceId = { exact: chosenId };
-      }
 
       let stream;
       try {
@@ -14809,7 +14728,6 @@ export class SrsReviewController {
       this.readingActiveTrack = activeTrack;
       this.readingActiveMicLabel = activeTrack && activeTrack.label ? activeTrack.label.trim() : '';
       this.readingTrackMuted = Boolean(activeTrack && activeTrack.muted);
-      this.refreshReadingMicDevices().catch(() => {});
 
       // Monitor OS/hardware mute, unmute, and unexpected track end events
       if (activeTrack && typeof activeTrack.addEventListener === 'function') {
@@ -14977,7 +14895,7 @@ export class SrsReviewController {
         this.showReadingError(
           'Lỗi ghi âm micro',
           'Trình duyệt gặp sự cố khi thu âm từ micro hiện tại.',
-          'Vui lòng kiểm tra kết nối micro hoặc chọn lại thiết bị micro khác rồi bấm "Thử đọc lại".'
+          'Vui lòng kiểm tra kết nối micro trên máy tính rồi bấm "Thử đọc lại".'
         );
       };
 
@@ -15214,8 +15132,8 @@ export class SrsReviewController {
         this.readingPeakRms = 0;
         this.readingSpeechFrames = 0;
         const micNote = this.readingActiveMicLabel
-          ? `Micro đang dùng "${this.readingActiveMicLabel}" chỉ thu được khoảng lặng. Hãy kiểm tra micro không bị tắt tiếng (Fn+F4 / Windows Sound), bấm "Nghe lại bản ghi" để kiểm tra hoặc chọn lại đúng micro ở màn hình trước.`
-          : 'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu hoặc đổi thiết bị micro.';
+          ? `Micro đang dùng "${this.readingActiveMicLabel}" chỉ thu được khoảng lặng. Hãy kiểm tra micro không bị tắt tiếng (Fn+F4 / Windows Sound), bấm "Nghe lại bản ghi" để kiểm tra rồi bấm "Thử đọc lại".`
+          : 'Vui lòng nhấn "Thử đọc lại" và đọc to, rõ chữ Hán mục tiêu vào micro.';
         this.showReadingError(
           'Không phát hiện thấy tiếng nói',
           'Bản ghi âm chỉ có khoảng lặng hoặc tiếng ồn nhỏ xung quanh. Hệ thống từ chối chấm điểm ảo.',
@@ -16362,9 +16280,6 @@ export class SrsReviewController {
     window.removeEventListener('keydown', this.onKeydown);
     window.removeEventListener('popstate', this.onPopState);
     window.removeEventListener('beforeunload', this.onUnload);
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.removeEventListener === 'function') {
-      navigator.mediaDevices.removeEventListener('devicechange', this._onMediaDeviceChange);
-    }
   }
 }
 
