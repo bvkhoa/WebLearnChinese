@@ -342,4 +342,34 @@ public class LocalSpeechServiceClientTests {
         cfg.setBaseUrl(" speech-service.onrender.com/ ");
         assertEquals("https://speech-service.onrender.com", cfg.getBaseUrl());
     }
+
+    @Test
+    @DisplayName("assessPronunciation preserves mime-matching file extension in multipart body (mp4/ogg/mp3/wav/webm)")
+    void testMultipartFilenameMatchesMimeType() {
+        String jsonSuccess = "{\"status\":\"assessed\",\"targetText\":\"好\",\"overallScore\":90,\"confidence\":\"HIGH\",\"summaryVi\":\"OK\"}";
+
+        for (String[] pair : new String[][]{
+                {"audio/mp4", "filename=\"reading.mp4\""},
+                {"video/mp4", "filename=\"reading.mp4\""},
+                {"audio/ogg;codecs=opus", "filename=\"reading.ogg\""},
+                {"audio/mpeg", "filename=\"reading.mp3\""},
+                {"audio/wav", "filename=\"reading.wav\""},
+                {"audio/webm;codecs=opus", "filename=\"reading.webm\""}
+        }) {
+            mockServer.reset();
+            mockServer.expect(ExpectedCount.once(), requestTo("http://127.0.0.1:8000/evaluate-reading"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andExpect(request -> {
+                        String body = request.getBody().toString();
+                        assertTrue(body.contains(pair[1]), "Expected multipart body for " + pair[0] + " to contain " + pair[1] + " but was: " + body);
+                    })
+                    .andRespond(withSuccess(jsonSuccess, MediaType.APPLICATION_JSON));
+
+            PronunciationAssessmentResponse resp = client.assessPronunciation(
+                    new byte[]{1, 2, 3, 4}, pair[0], "好", "hǎo", "Hảo"
+            );
+            assertEquals("assessed", resp.getStatus());
+            mockServer.verify();
+        }
+    }
 }

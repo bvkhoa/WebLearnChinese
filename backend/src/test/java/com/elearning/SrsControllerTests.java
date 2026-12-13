@@ -398,6 +398,30 @@ class SrsControllerTests {
 
             verify(srsService).getCurriculumProgress();
         }
+
+        @Test
+        @DisplayName("GET /api/v1/srs/curriculum-progress?cardType=READING delegates skill filter to SrsService")
+        void testGetCurriculumProgress_withCardType_delegatesFilter() throws Exception {
+            CurriculumProgressResponse mockResponse = new CurriculumProgressResponse(
+                    Map.of(1L, 5),
+                    Map.of(),
+                    5,
+                    0,
+                    List.of(101L),
+                    List.of()
+            );
+
+            when(srsService.getCurriculumProgress("READING")).thenReturn(mockResponse);
+
+            mockMvc.perform(get("/api/v1/srs/curriculum-progress")
+                            .param("cardType", "READING")
+                            .accept(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code", is("SUCCESS")))
+                    .andExpect(jsonPath("$.data.totalLearnedVocabularies", is(5)));
+
+            verify(srsService).getCurriculumProgress("READING");
+        }
     }
 
     @Nested

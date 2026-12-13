@@ -93,8 +93,11 @@ public class SrsController {
      */
     @GetMapping("/lessons/{lessonId}/stats")
     public ResponseEntity<ApiResponse<LessonSrsStatsResponse>> getLessonSrsStats(
-            @PathVariable("lessonId") Long lessonId) {
-        LessonSrsStatsResponse stats = srsService.getLessonSrsStats(lessonId);
+            @PathVariable("lessonId") Long lessonId,
+            @RequestParam(name = "cardType", required = false) String cardType) {
+        LessonSrsStatsResponse stats = (cardType != null && !cardType.trim().isEmpty())
+                ? srsService.getLessonSrsStats(lessonId, cardType)
+                : srsService.getLessonSrsStats(lessonId);
         return ResponseEntity.ok(ApiResponse.success(stats));
     }
 
@@ -192,8 +195,11 @@ public class SrsController {
      * @return ApiResponse wrapping StudyStatsResponse
      */
     @GetMapping("/stats")
-    public ResponseEntity<ApiResponse<StudyStatsResponse>> getStudyStats() {
-        StudyStatsResponse stats = srsService.getStudyStats();
+    public ResponseEntity<ApiResponse<StudyStatsResponse>> getStudyStats(
+            @RequestParam(name = "cardType", required = false) String cardType) {
+        StudyStatsResponse stats = (cardType != null && !cardType.trim().isEmpty())
+                ? srsService.getStudyStats(cardType)
+                : srsService.getStudyStats();
         return ResponseEntity.ok(ApiResponse.success(stats));
     }
 
@@ -202,11 +208,15 @@ public class SrsController {
      * Returns learned counts per lesson, chapter progress, and total learned cards.
      * Enforces IDOR defense by deriving user identity strictly from SecurityContext.
      *
+     * @param cardType optional skill card type filter ("FLASHCARD", "READING", "LISTENING", "WRITING")
      * @return ApiResponse wrapping CurriculumProgressResponse
      */
     @GetMapping("/curriculum-progress")
-    public ResponseEntity<ApiResponse<CurriculumProgressResponse>> getCurriculumProgress() {
-        CurriculumProgressResponse progress = srsService.getCurriculumProgress();
+    public ResponseEntity<ApiResponse<CurriculumProgressResponse>> getCurriculumProgress(
+            @RequestParam(name = "cardType", required = false) String cardType) {
+        CurriculumProgressResponse progress = (cardType != null && !cardType.trim().isEmpty())
+                ? srsService.getCurriculumProgress(cardType)
+                : srsService.getCurriculumProgress();
         return ResponseEntity.ok(ApiResponse.success(progress));
     }
 

@@ -42,6 +42,10 @@ def extract_tone_from_pinyin_syllable(syl: str) -> Tuple[str, int]:
             t_num = int(char)
             if 1 <= t_num <= 5:
                 tone = t_num
+        elif char == 'ü':
+            clean_chars.append('v')
+        elif char in ("'", "’", "-", " "):
+            continue
         else:
             clean_chars.append(char)
     clean_syl = "".join(clean_chars)
@@ -60,9 +64,9 @@ for _v in pypinyin.pinyin_dict.pinyin_dict.values():
 
 def _to_base_pinyin(s: str) -> str:
     s_norm = unicodedata.normalize('NFC', s)
-    return re.sub(r'[^a-zvü]', '', s_norm.translate(_TONE_MARK_TRANS).lower())
+    return re.sub(r'[^a-zv]', '', s_norm.translate(_TONE_MARK_TRANS).lower().replace('ü', 'v'))
 
-def segment_pinyin_string(pinyin_str: str, expected_count: int, hanzi_chars: Optional[List[str]] = None) -> List[str]:
+def segment_pinyin_string(pinyin_str: str, expected_count: int, hanzi_chars: Optional[List[str]] = None, allow_erhua: bool = False) -> List[str]:
     """
     Splits a Pinyin string (which may lack spaces, e.g. 'àihào', 'bàba', 'xièxie', 'diànshìjī', 'xie4xie')
     into exactly expected_count syllables matching Hanzi characters.
@@ -75,7 +79,7 @@ def segment_pinyin_string(pinyin_str: str, expected_count: int, hanzi_chars: Opt
     
     # 1. If already space/hyphen/apostrophe separated and matches expected_count
     parts = [p for p in re.split(r'[\s\-\'\’]+', p_str) if p]
-    if len(parts) == expected_count:
+    if len(parts) == expected_count and not any(_to_base_pinyin(p) == 'r' for p in parts):
         return parts
         
     if expected_count == 1:
@@ -99,7 +103,14 @@ def segment_pinyin_string(pinyin_str: str, expected_count: int, hanzi_chars: Opt
                 continue
             candidate = s[:end]
             base_c = _to_base_pinyin(candidate)
-            if base_c in _VALID_BASE_SYLLABLES:
+            is_valid_erhua = (
+                allow_erhua
+                and remaining == 1
+                and len(base_c) >= 3
+                and base_c.endswith('r')
+                and base_c[:-1] in _VALID_BASE_SYLLABLES
+            )
+            if base_c in _VALID_BASE_SYLLABLES or is_valid_erhua:
                 sub = search(s[end:], remaining - 1)
                 if sub is not None:
                     return [candidate] + sub
@@ -109,8 +120,8 @@ def segment_pinyin_string(pinyin_str: str, expected_count: int, hanzi_chars: Opt
     if res and len(res) == expected_count:
         return res
         
-    # 3. Fallback: return parts if count matches
-    return parts if len(parts) == expected_count else []
+    # 3. Fallback: return parts if count matches and has no orphaned 'r'
+    return parts if (len(parts) == expected_count and not any(_to_base_pinyin(p) == 'r' for p in parts)) else []
 
 def _get_underlying_tone(char: str, current_base_tone: int) -> int:
     """
@@ -136,16 +147,38 @@ def parse_target_syllables(hanzi: str, expected_pinyin: str = "") -> List[Dict[s
     """
     hanzi = unicodedata.normalize('NFC', hanzi)
     expected_pinyin = unicodedata.normalize('NFC', expected_pinyin)
-    clean_hanzi = [c for c in hanzi.strip() if '\u4e00' <= c <= '\u9fff' or '\u3400' <= c <= '\u4dbf']
+
+    # Strip variant annotations like 人(亻), 玉(王/玊), or slash alternatives
+    hanzi_clean_str = re.sub(r'\([^)]*\)|（[^）]*）', '', hanzi).strip()
+    if '/' in hanzi_clean_str:
+        hanzi_clean_str = hanzi_clean_str.split('/')[0].strip()
+
+    pinyin_clean_str = re.sub(r'\([^)]*\)|（[^）]*）', '', expected_pinyin).strip()
+    if '/' in pinyin_clean_str:
+        pinyin_clean_str = pinyin_clean_str.split('/')[0].strip()
+
+    clean_hanzi = [c for c in hanzi_clean_str if '\u4e00' <= c <= '\u9fff' or '\u3400' <= c <= '\u4dbf']
     if not clean_hanzi:
-        clean_hanzi = list(hanzi.strip())
-        
-    pinyin_parts = segment_pinyin_string(expected_pinyin, len(clean_hanzi), clean_hanzi)
-    
+        clean_hanzi = list(hanzi_clean_str or hanzi.strip())
+
+    pinyin_parts = segment_pinyin_string(pinyin_clean_str, len(clean_hanzi), clean_hanzi)
+
+    # Handle Erhua (e.g., 玩儿 / wánr, 一点儿 / yīdiǎnr) where trailing 儿 merges into preceding syllable
+    if len(pinyin_parts) != len(clean_hanzi) and len(clean_hanzi) >= 2 and clean_hanzi[-1] == "儿" and pinyin_clean_str:
+        erhua_parts = segment_pinyin_string(pinyin_clean_str, len(clean_hanzi) - 1, clean_hanzi[:-1], allow_erhua=True)
+        if len(erhua_parts) == len(clean_hanzi) - 1:
+            last_base = _to_base_pinyin(erhua_parts[-1])
+            if len(last_base) >= 3 and last_base.endswith('r') and last_base[:-1] in _VALID_BASE_SYLLABLES:
+                clean_hanzi = clean_hanzi[:-2] + [clean_hanzi[-2] + "儿"]
+                pinyin_parts = erhua_parts
+
     # If pinyin cannot be segmented or wasn't provided, only then fallback to pypinyin
     if len(pinyin_parts) != len(clean_hanzi):
-        generated = pinyin(clean_hanzi, style=Style.TONE)
-        pinyin_parts = [g[0] for g in generated]
+        generated = pinyin("".join(clean_hanzi), style=Style.TONE)
+        if len(generated) == len(clean_hanzi):
+            pinyin_parts = [g[0] for g in generated]
+        else:
+            pinyin_parts = [g[0] for g in pinyin(clean_hanzi, style=Style.TONE)]
         
     syllables = []
     for i, char in enumerate(clean_hanzi):
@@ -193,6 +226,9 @@ def apply_tone_sandhi(syllables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 syl["target_tone"] = 5
                 syl["sandhi_applied"] = True
                 syl["sandhi_note"] = "Biến điệu chữ '不' trong câu hỏi chính phản thành thanh nhẹ (bu)"
+            elif syl.get("base_tone") == 5:
+                syl["target_tone"] = 5
+                syl["sandhi_note"] = "Giữ nguyên thanh nhẹ chữ '不' (bu)"
             elif i < n - 1:
                 next_tone = _get_underlying_tone(syllables[i+1]["hanzi"], syllables[i+1]["base_tone"])
                 if next_tone == 4:
@@ -204,6 +240,8 @@ def apply_tone_sandhi(syllables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     syl["sandhi_note"] = "Chữ '不' trước thanh 1, 2, 3 giữ nguyên thanh 4 (bù)"
 
     # Check for '一' sandhi
+    _YI_PREV_KEEP_T1 = ("第", "周", "十", "初", "百", "千", "万", "零", "统", "唯", "单", "专", "之")
+    _YI_NEXT_KEEP_T1 = ("月", "号", "楼", "班", "一", "二", "三", "四", "五", "六", "七", "八", "九")
     for i in range(n):
         syl = syllables[i]
         if syl["hanzi"] == "一":
@@ -212,11 +250,16 @@ def apply_tone_sandhi(syllables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 syl["target_tone"] = 5
                 syl["sandhi_applied"] = True
                 syl["sandhi_note"] = "Biến điệu chữ '一' kẹp giữa động từ lặp lại thành thanh nhẹ (yi)"
+            elif syl.get("base_tone") == 5:
+                syl["target_tone"] = 5
+                syl["sandhi_note"] = "Giữ nguyên thanh nhẹ chữ '一' (yi)"
             elif i < n - 1:
-                # If preceded by '第' (ordinal) e.g. 第一, keep tone 1
-                if i > 0 and syllables[i-1]["hanzi"] in ("第", "周", "十"):
+                prev_char = syllables[i-1]["hanzi"] if i > 0 else ""
+                prev2 = (syllables[i-2]["hanzi"] + syllables[i-1]["hanzi"]) if i >= 2 else ""
+                next_char = syllables[i+1]["hanzi"]
+                if prev_char in _YI_PREV_KEEP_T1 or prev2 in ("星期", "礼拜") or next_char in _YI_NEXT_KEEP_T1:
                     syl["target_tone"] = 1
-                    syl["sandhi_note"] = "Chữ '一' mang nghĩa số thứ tự giữ nguyên thanh 1 (yī)"
+                    syl["sandhi_note"] = "Chữ '一' mang nghĩa số thứ tự/số đếm/từ cố định giữ nguyên thanh 1 (yī)"
                 else:
                     next_tone = _get_underlying_tone(syllables[i+1]["hanzi"], syllables[i+1]["base_tone"])
                     if next_tone == 4:

@@ -457,6 +457,200 @@ def test_azure_hybrid_assessor():
     assert merged_low["overallScore"] < 45, f"Expected < 45 for mispronounced word, got {merged_low['overallScore']}"
     print("  [PASS] Mispronunciation guard caps score < 45 to trigger SM-2 Rating 1 (Requeue)")
 
+
+def test_remediated_speech_invariants():
+    print("Testing Remediated Speech Engine Invariants (Sandhi, Gate, YIN, Evaluator, DP, Hybrid Unavailable)...")
+    import io
+    import json
+    import os
+    import urllib.request
+    from unittest.mock import patch
+    from app.core.evaluator import classify_detected_tone
+    from app.core.azure_assessor import (
+        score_initial_similarity,
+        call_groq_whisper_pronunciation_api,
+        merge_azure_and_local_assessment,
+        assess_with_azure_hybrid,
+    )
+
+    # 1. Tone sandhi fixes: variants, '/', 'ü' -> 'v', erhua, 不 neutral, 一 exceptions
+    rad_var = parse_target_syllables("人(亻)", "rén")
+    assert len(rad_var) == 1 and rad_var[0]["hanzi"] == "人" and rad_var[0]["target_tone"] == 2
+    slash_var = parse_target_syllables("玉(王/玊)", "yù/sù")
+    assert len(slash_var) == 1 and slash_var[0]["hanzi"] == "玉" and slash_var[0]["target_tone"] == 4
+    slash_py = parse_target_syllables("好", "hǎo/hào")
+    assert slash_py[0]["target_tone"] == 3
+    v_neutral = parse_target_syllables("女", "lü")
+    assert v_neutral[0]["clean_pinyin"] == "lv" and v_neutral[0]["target_tone"] == 5
+
+    wanr = parse_target_syllables("玩儿", "wánr")
+    assert len(wanr) == 1 and wanr[0]["hanzi"] == "玩儿" and wanr[0]["clean_pinyin"] == "wanr"
+    wanr_apos = parse_target_syllables("玩儿", "wán'r")
+    assert len(wanr_apos) == 1 and wanr_apos[0]["hanzi"] == "玩儿" and wanr_apos[0]["clean_pinyin"] == "wanr"
+    yidianr = parse_target_syllables("一点儿", "yīdiǎnr")
+    assert len(yidianr) == 2 and yidianr[1]["hanzi"] == "点儿" and yidianr[1]["clean_pinyin"] == "dianr"
+    yidianr_apos = parse_target_syllables("一点儿", "yī diǎn'r")
+    assert len(yidianr_apos) == 2 and yidianr_apos[1]["hanzi"] == "点儿" and yidianr_apos[1]["clean_pinyin"] == "dianr"
+    yinhang_empty = parse_target_syllables("银行", "")
+    assert len(yinhang_empty) == 2 and yinhang_empty[1]["clean_pinyin"] == "hang", f"Expected hang for 银行 with empty pinyin, got {yinhang_empty}"
+    nver = parse_target_syllables("女儿", "nǚ'ér")
+    assert len(nver) == 2 and nver[0]["clean_pinyin"] == "nv" and nver[1]["clean_pinyin"] == "er"
+
+    duibuqi = parse_target_syllables("对不起", "duìbuqǐ")
+    assert duibuqi[1]["target_tone"] == 5, f"Expected neutral 不 in 对不起, got {duibuqi[1]['target_tone']}"
+    chabuduo = parse_target_syllables("差不多", "chàbuduō")
+    assert chabuduo[1]["target_tone"] == 5, f"Expected neutral 不 in 差不多, got {chabuduo[1]['target_tone']}"
+
+    xingqiyi = parse_target_syllables("星期一", "xīngqīyī")
+    assert xingqiyi[2]["target_tone"] == 1
+    chuyi = parse_target_syllables("初一", "chūyī")
+    assert chuyi[1]["target_tone"] == 1
+    yiyue = parse_target_syllables("一月", "yīyuè")
+    assert yiyue[0]["target_tone"] == 1
+    yibai = parse_target_syllables("一百", "yībǎi")
+    assert yibai[0]["target_tone"] == 4
+    print("  [PASS] Sandhi invariants (variants, '/', ü->v, erhua, neutral 不, 一 exceptions)")
+
+    # 2. Continuous sustained speech must pass audio gate; fan noise still fails
+    sr = 16000
+    t = np.linspace(0, 0.9, int(0.9 * sr), endpoint=False)
+    continuous_speech = (0.18 * np.sin(2 * np.pi * 180.0 * t) + 0.12 * np.sin(2 * np.pi * 360.0 * t)).astype(np.float32)
+    q_cont = inspect_audio_quality(continuous_speech, sr)
+    assert q_cont["scorable"], f"Continuous speech rejected: {q_cont}"
+    _, f0_cont, v_cont = extract_f0_contour(continuous_speech, sr)
+    assert np.sum(v_cont) >= 20, "Continuous speech should have voiced YIN frames"
+    print("  [PASS] Audio gate & YIN accept continuous voiced speech without silence gaps")
+
+    # 3. YIN octave safety when 2nd harmonic is stronger than fundamental (140 Hz + strong 280 Hz)
+    t_oct = np.linspace(0, 0.6, int(0.6 * sr), endpoint=False)
+    strong_h2_pcm = (
+        (0.25 * np.sin(2 * np.pi * 140.0 * t_oct) + 0.50 * np.sin(2 * np.pi * 280.0 * t_oct))
+        * np.hanning(len(t_oct))
+    ).astype(np.float32)
+    _, f0_oct, v_oct = extract_f0_contour(strong_h2_pcm, sr)
+    med_f0 = float(np.median(f0_oct[v_oct]))
+    assert 130.0 <= med_f0 <= 150.0, f"Expected YIN F0 ~140Hz (no octave jump to 280Hz), got {med_f0:.1f}Hz"
+    print(f"  [PASS] YIN resisted octave jump on strong-H2 harmonic signal ({med_f0:.1f} Hz)")
+
+    # 4. Evaluator: no target_tone==5 peek before Tone 1; no mean(contour) self-comparison; is_half_third forwarded
+    high_flat = np.full(20, 4.6, dtype=np.float32)
+    assert classify_detected_tone(high_flat, target_tone=5) == 1, "High flat 4.6 must classify as Tone 1 even when target_tone=5"
+    res_iso_n = score_syllable(high_flat, target_tone=5, prev_tone=None)
+    assert res_iso_n["tone_correct"] is False and res_iso_n["score"] < 40, f"Isolated neutral self-matched high pitch: {res_iso_n}"
+    low_half_third = np.linspace(2.2, 1.5, 20, dtype=np.float32)
+    assert classify_detected_tone(low_half_third, target_tone=3, is_half_third=True) == 3
+    print("  [PASS] Evaluator avoids Tone 5 peeking, self-comparison, and supports is_half_third")
+
+    # 5. Tightened initials & extraneous initial on zero-initial
+    assert score_initial_similarity("", "y", 0.9) >= 75.0
+    assert score_initial_similarity("", "k", 0.9) < 25.0
+    assert score_initial_similarity("b", "m", 0.9) < 25.0
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+        def getcode(self):
+            return 200
+        def read(self):
+            return self._data
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    # 6. Polyphone 银行 + tone preservation 买 vs 卖 + DP omission/insertion/swap + zero-initial extra consonant
+    def _mock_groq_for_text(rec_text: str, target_hanzi: str, target_py: str):
+        syls = parse_target_syllables(target_hanzi, target_py)
+        ev = [{**s, "detected_tone": s["target_tone"], "tone_correct": True, "score": 90, "contour": [3.0]*20} for s in syls]
+        fake_json = {"text": rec_text, "segments": [{"avg_logprob": -0.15, "no_speech_prob": 0.02}]}
+        with patch.object(urllib.request, "urlopen", return_value=_FakeResp(fake_json)):
+            cloud = call_groq_whisper_pronunciation_api(b"RIFF0000", target_hanzi, ev, "gsk_test")
+        return cloud, merge_azure_and_local_assessment(target_hanzi, target_py, ev, {"snr_db": 18.0}, cloud)
+
+    _, r_yinhang = _mock_groq_for_text("银行", "银行", "yínháng")
+    assert r_yinhang["overallScore"] >= 85 and r_yinhang["recognizedText"] == "银行", f"Polyphone 银行 failed: {r_yinhang}"
+
+    _, r_rad_var = _mock_groq_for_text("人", "人(亻)", "rén")
+    assert r_rad_var["recognizedText"] == "人", f"Variant annotation leaked into recognizedText: {r_rad_var['recognizedText']}"
+
+    # Azure Words with Insertion entry must not shift subsequent target syllables
+    mock_azure_insertion = {
+        "RecognitionStatus": "Success",
+        "NBest": [{
+            "Confidence": 0.90,
+            "Display": "啊你好",
+            "AccuracyScore": 85.0,
+            "FluencyScore": 85.0,
+            "CompletenessScore": 100.0,
+            "Words": [
+                {"Word": "啊", "AccuracyScore": 0.0, "ErrorType": "Insertion", "Phonemes": []},
+                {"Word": "你", "AccuracyScore": 95.0, "ErrorType": "None", "Phonemes": [{"Phoneme": "n", "AccuracyScore": 95.0}, {"Phoneme": "i", "AccuracyScore": 95.0}]},
+                {"Word": "好", "AccuracyScore": 94.0, "ErrorType": "None", "Phonemes": [{"Phoneme": "h", "AccuracyScore": 94.0}, {"Phoneme": "ao", "AccuracyScore": 94.0}]},
+            ]
+        }]
+    }
+    syls_nh = parse_target_syllables("你好", "nǐ hǎo")
+    ev_nh = [{**s, "detected_tone": s["target_tone"], "tone_correct": True, "score": 90, "contour": [3.0]*20} for s in syls_nh]
+    merged_ins = merge_azure_and_local_assessment("你好", "nǐ hǎo", ev_nh, {"snr_db": 18.0}, mock_azure_insertion)
+    assert merged_ins["syllables"][0]["error_type"] == "None" and merged_ins["syllables"][1]["error_type"] == "None"
+    assert merged_ins["overallScore"] < 75, f"Azure Insertion word must penalize overallScore, got {merged_ins['overallScore']}"
+
+    _, r_mai = _mock_groq_for_text("卖", "买", "mǎi")
+    assert r_mai["recognizedText"] == "卖", f"Must preserve tone-distinct ASR output 卖 instead of 买, got {r_mai['recognizedText']}"
+
+    _, r_omit = _mock_groq_for_text("你好", "你好吗", "nǐ hǎo ma")
+    assert r_omit["syllables"][2]["error_type"] == "Omission" and r_omit["syllables"][2]["score"] == 0
+
+    _, r_insert = _mock_groq_for_text("你好啊", "你好", "nǐ hǎo")
+    assert r_insert["overallScore"] < 75, f"Extra insertion must penalize score, got {r_insert['overallScore']}"
+
+    _, r_swap = _mock_groq_for_text("好你", "你好", "nǐ hǎo")
+    assert r_swap["overallScore"] < 65, f"Swapped syllable order must be penalized, got {r_swap['overallScore']}"
+
+    _, r_extra_ini = _mock_groq_for_text("开", "爱", "ài")
+    assert r_extra_ini["overallScore"] < 55, f"Extraneous consonant on zero-initial must fail, got {r_extra_ini['overallScore']}"
+
+    # 7. merge_azure_and_local_assessment: NO w_acc >= 80 fake tone override & NO target_text fallback when empty Display
+    syl_ma = parse_target_syllables("妈", "mā")
+    ev_wrong_tone = [{**syl_ma[0], "detected_tone": 4, "tone_correct": False, "score": 25, "contour": [4.5]*20}]
+    mock_good_seg_wrong_tone = {
+        "RecognitionStatus": "Success",
+        "NBest": [{
+            "Confidence": 0.95,
+            "Display": "",
+            "AccuracyScore": 92.0,
+            "FluencyScore": 92.0,
+            "CompletenessScore": 100.0,
+            "Words": [{"Word": "妈", "AccuracyScore": 92.0, "ErrorType": "None", "Phonemes": [{"Phoneme": "m", "AccuracyScore": 92.0}, {"Phoneme": "a", "AccuracyScore": 92.0}]}]
+        }]
+    }
+    merged_no_override = merge_azure_and_local_assessment("妈", "mā", ev_wrong_tone, {"snr_db": 18.0}, mock_good_seg_wrong_tone)
+    assert merged_no_override["recognizedText"] is None, f"Empty Display must remain None, got {merged_no_override['recognizedText']}"
+    assert merged_no_override["syllables"][0]["tone_correct"] is False, "Must NOT force tone_correct=True via w_acc>=80"
+    assert merged_no_override["syllables"][0]["tone_score"] == 25, "Must NOT floor local_tone_score at 60/78"
+
+    # 8. Hybrid Cloud error -> engine_unavailable (no DSP fallback when configured)
+    old_en = os.environ.get("AZURE_SPEECH_ENABLED")
+    old_groq = os.environ.get("GROQ_API_KEY")
+    try:
+        os.environ["AZURE_SPEECH_ENABLED"] = "true"
+        os.environ["GROQ_API_KEY"] = "gsk_dummy_configured_key"
+        with patch.object(urllib.request, "urlopen", side_effect=TimeoutError("Cloud timeout")):
+            unavail = assess_with_azure_hybrid(continuous_speech, sr, "妈", "mā", ev_wrong_tone, {"snr_db": 18.0})
+        assert unavail is not None and unavail["status"] == "engine_unavailable"
+        assert unavail["overallScore"] is None
+    finally:
+        if old_en is None:
+            os.environ.pop("AZURE_SPEECH_ENABLED", None)
+        else:
+            os.environ["AZURE_SPEECH_ENABLED"] = old_en
+        if old_groq is None:
+            os.environ.pop("GROQ_API_KEY", None)
+        else:
+            os.environ["GROQ_API_KEY"] = old_groq
+
+    print("  [PASS] Azure/Groq polyphone, tone preservation, DP omission/insertion/swap, no fake tone override, engine_unavailable")
+
 if __name__ == "__main__":
     test_sandhi_rules()
     test_audio_gates()
@@ -468,4 +662,5 @@ if __name__ == "__main__":
     test_f0_voiced_gate()
     test_async_endpoint()
     test_azure_hybrid_assessor()
+    test_remediated_speech_invariants()
     print("\nALL SPEECH ENGINE TESTS PASSED SUCCESSFULLY! ✓")

@@ -42,6 +42,8 @@ public interface SrsService {
      */
     LessonSrsStatsResponse getLessonSrsStats(Long lessonId);
 
+    LessonSrsStatsResponse getLessonSrsStats(Long lessonId, String cardType);
+
     /**
      * Retrieves new-card candidates for an approved lesson for the current authenticated learner.
      * Candidates are unstudied vocabulary items belonging to the specified approved lesson,
@@ -86,6 +88,8 @@ public interface SrsService {
      */
     StudyStatsResponse getStudyStats();
 
+    StudyStatsResponse getStudyStats(String cardType);
+
     /**
      * Retrieves server-side curriculum learning progress for the authenticated learner.
      * Returns learned counts per lesson, chapter progress, and total learned cards.
@@ -93,6 +97,8 @@ public interface SrsService {
      * @return {@link CurriculumProgressResponse} containing aggregated progress data
      */
     CurriculumProgressResponse getCurriculumProgress();
+
+    CurriculumProgressResponse getCurriculumProgress(String cardType);
 
     /**
      * Retrieves vocabulary learning progress aggregated by day, month, or quarter

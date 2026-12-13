@@ -64,6 +64,29 @@ public interface ReviewLogRepository extends JpaRepository<ReviewLog, Long> {
             @Param("startOfDay") LocalDateTime startOfDay);
 
     /**
+     * Counts the number of unique items (item_id) first introduced today by the user
+     * within a specific skill cardType (e.g. FLASHCARD, READING, LISTENING, WRITING).
+     */
+    @Query("SELECT COUNT(DISTINCT r.itemId) FROM ReviewLog r " +
+           "WHERE r.user = :user " +
+           "  AND r.itemType = :itemType " +
+           "  AND r.cardType = :cardType " +
+           "  AND r.reviewedAt >= :startOfDay " +
+           "  AND NOT EXISTS (" +
+           "      SELECT 1 FROM ReviewLog r2 " +
+           "      WHERE r2.user = :user " +
+           "        AND r2.itemType = :itemType " +
+           "        AND r2.cardType = :cardType " +
+           "        AND r2.itemId = r.itemId " +
+           "        AND r2.reviewedAt < :startOfDay" +
+           "  )")
+    long countNewItemsIntroducedTodayByCardType(
+            @Param("user") UserProfile user,
+            @Param("itemType") String itemType,
+            @Param("cardType") String cardType,
+            @Param("startOfDay") LocalDateTime startOfDay);
+
+    /**
      * Finds list of ReviewLog entries for the user created on or after startOfDay with pessimistic write lock (SELECT ... FOR UPDATE).
      * Used in reviewCard() to bypass MySQL REPEATABLE READ transaction snapshot and read authoritative latest logs (BE-CONC-002).
      */

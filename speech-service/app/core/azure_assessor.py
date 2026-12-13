@@ -29,28 +29,31 @@ _MONOGRAPH_INITIALS = (
     "y", "w"
 )
 
-# High-similarity initial pairs (very common beginner L2 confusions: aspiration, retroflex/alveolar/palatal)
+# High-similarity initial pairs (real L2 minimal-pair confusions: aspiration, retroflex/alveolar, palatal, n/l, f/h)
 _HIGH_SIM_INITIAL_GROUPS = [
     {"b", "p"},
     {"d", "t"},
-    {"g", "k", "h"},
-    {"j", "q", "x"},
-    {"z", "zh", "j"},
-    {"c", "ch", "q"},
-    {"s", "sh", "x"},
-    {"z", "c", "s"},
-    {"zh", "ch", "sh", "r"},
-    {"d", "n", "l", "r"},
-    {"m", "n", "b", "f"},
-    {"f", "h", "w"},
-    {"y", "j", "q", "x"},
+    {"g", "k"},
+    {"j", "q"},
+    {"q", "x"},
+    {"j", "x"},
+    {"z", "zh"},
+    {"c", "ch"},
+    {"s", "sh"},
+    {"z", "c"},
+    {"c", "s"},
+    {"zh", "ch"},
+    {"ch", "sh"},
+    {"n", "l"},
+    {"f", "h"},
 ]
 
-# Medium-similarity initial groups (broad manner/place of articulation families)
+# Medium-similarity initial groups (strictly same manner-of-articulation families, excluding zero-initial/y/w)
 _MED_SIM_INITIAL_GROUPS = [
     {"b", "p", "d", "t", "g", "k"},  # Plosives
-    {"f", "h", "s", "sh", "x", "r", "z", "zh", "c", "ch", "j", "q"},  # Fricatives & Affricates
-    {"m", "n", "l", "r", "y", "w", ""},  # Sonorants, glides & zero-initial
+    {"f", "h", "s", "sh", "x", "r"},  # Fricatives
+    {"z", "zh", "c", "ch", "j", "q"},  # Affricates
+    {"m", "n", "l"},  # Nasals & Lateral approximants
 ]
 
 # High-similarity final groups (front/back nasal pairs & close vowel rounding)
@@ -279,9 +282,13 @@ def score_initial_similarity(t_ini: str, r_ini: str, acoustic_conf: float = 0.88
     if t == r:
         return float(np.clip(84.0 + 14.0 * acoustic_conf, 84.0, 98.0))
 
-    # Orthographic glide equivalence (e.g. zero-initial vs y/w)
-    if {t, r} <= {"", "y", "w", "h", "r"}:
+    # Orthographic glide equivalence ONLY (zero-initial vs y/w)
+    if {t, r} <= {"", "y", "w"}:
         return float(np.clip(74.0 + 12.0 * acoustic_conf, 74.0, 86.0))
+
+    # Extraneous consonant initial on zero-initial target (or dropping initial completely)
+    if t == "" or r == "":
+        return float(np.clip(12.0 + 8.0 * acoustic_conf, 10.0, 22.0))
 
     for grp in _HIGH_SIM_INITIAL_GROUPS:
         if t in grp and r in grp:
@@ -411,7 +418,7 @@ def call_azure_pronunciation_api(
         logger.warning(f"Azure Speech API HTTPError {http_err.code} ({http_err.reason}): {err_body}")
         return None
     except Exception as exc:
-        logger.warning(f"Azure Speech API call failed or timed out ({exc}); falling back to local DSP engine.")
+        logger.warning(f"Azure Speech API call failed or timed out ({exc}); returning None.")
         return None
 
 
@@ -521,7 +528,7 @@ def call_groq_whisper_pronunciation_api(
         logger.warning(f"Groq Whisper API HTTPError {http_err.code} ({http_err.reason}): {err_body}")
         return None
     except Exception as exc:
-        logger.warning(f"Groq Whisper API call failed ({exc}); falling back to local DSP engine.")
+        logger.warning(f"Groq Whisper API call failed ({exc}); returning None.")
         return None
 
     raw_text = str(groq_json.get("text") or "").strip()
@@ -543,23 +550,118 @@ def call_groq_whisper_pronunciation_api(
         no_speech = 0.08
         acoustic_conf = 0.85
 
+    target_clean_text = "".join(s.get("hanzi", "") for s in evaluated_syllables) or target_text
+
     # 1. Reject gibberish / non-Chinese speech / Whisper background hallucinations
     if not clean_rec or no_speech > 0.72 or avg_logprob < -1.35:
         display_str = raw_text.strip(" 。，！？、.!?,;；：:") or "(Không nhận diện được tiếng Trung)"
         return _build_gibberish_nbest_payload(evaluated_syllables, display_str)
 
-    if any(h in raw_text.lower() for h in _WHISPER_HALLUCINATION_PHRASES) and target_text not in clean_rec:
+    if any(h in raw_text.lower() for h in _WHISPER_HALLUCINATION_PHRASES) and target_clean_text not in clean_rec:
         return _build_gibberish_nbest_payload(evaluated_syllables, "(Âm thanh không rõ chữ)")
 
-    if len(clean_rec) > max(5, len(evaluated_syllables) * 3) and target_text not in clean_rec:
+    if len(clean_rec) > max(5, len(evaluated_syllables) * 3) and target_clean_text not in clean_rec:
         return _build_gibberish_nbest_payload(evaluated_syllables, clean_rec[:12] + "...")
 
+    # Pass full clean_rec string to pypinyin so polyphones (e.g. 银行 -> yin2 hang2) resolve in context!
     rec_chars = list(clean_rec)
-    rec_pinyins_raw = pypinyin.pinyin(rec_chars, style=Style.TONE3) if rec_chars else []
-    rec_clean_pinyins = [
-        re.sub(r"[0-5]", "", p[0].lower()) if p and p[0] else ""
-        for p in rec_pinyins_raw
-    ]
+    rec_pinyins_raw = pypinyin.pinyin(clean_rec, style=Style.TONE3, neutral_tone_with_five=True) if clean_rec else []
+    rec_tokens: List[Tuple[str, int]] = []
+    target_uses_erhua = any(
+        len(s.get("hanzi", "")) >= 2 and s.get("hanzi", "").endswith("儿")
+        for s in evaluated_syllables
+    )
+    for idx_ch, p in enumerate(rec_pinyins_raw):
+        raw_p = (p[0].lower().replace("ü", "v") if p and p[0] else "")
+        tone_m = re.search(r"[1-5]", raw_p)
+        r_tone = int(tone_m.group(0)) if tone_m else 5
+        r_clean = re.sub(r"[0-5]", "", raw_p)
+        if target_uses_erhua and idx_ch < len(rec_chars) and rec_chars[idx_ch] == "儿" and rec_tokens:
+            prev_clean, prev_tone = rec_tokens[-1]
+            if not prev_clean.endswith("r"):
+                rec_tokens[-1] = (prev_clean + "r", prev_tone)
+                continue
+        rec_tokens.append((r_clean, r_tone))
+
+    def _eval_pair(syl: Dict[str, Any], cand_clean: str, cand_tone: int) -> Tuple[float, float, float, bool]:
+        t_clean = syl.get("clean_pinyin", "")
+        t_tone = syl.get("target_tone", 5)
+        t_ini, t_fin = split_pinyin_initial_final(t_clean)
+        r_ini, r_fin = split_pinyin_initial_final(cand_clean)
+        cand_fin_s = score_final_similarity(t_ini, t_fin, r_ini, r_fin, acoustic_conf)
+        has_extra_initial = False
+        if t_ini:
+            cand_init_s = score_initial_similarity(t_ini, r_ini, acoustic_conf)
+            cand_w_acc = 0.45 * cand_init_s + 0.55 * cand_fin_s
+        elif r_ini not in ("", "y", "w"):
+            # Target is zero-initial, but speaker inserted an extraneous consonant initial
+            has_extra_initial = True
+            cand_init_s = score_initial_similarity("", r_ini, acoustic_conf)
+            cand_w_acc = min(0.45 * cand_init_s + 0.55 * cand_fin_s, 48.0)
+        else:
+            cand_init_s = cand_fin_s
+            cand_w_acc = cand_fin_s
+
+        if cand_init_s < 35.0 and t_ini:
+            cand_w_acc = min(cand_w_acc, 48.0)
+
+        if cand_init_s < 40.0 and cand_fin_s < 40.0:
+            cand_init_s = 10.0
+            cand_fin_s = 10.0
+            cand_w_acc = 10.0
+
+        return cand_w_acc, cand_init_s, cand_fin_s, has_extra_initial
+
+    # Monotonic DP alignment (Needleman-Wunsch) penalizing omissions, insertions, and out-of-order swaps
+    T = len(evaluated_syllables)
+    R = len(rec_tokens)
+    SKIP_PENALTY = 5.0
+    dp = [[0.0] * (R + 1) for _ in range(T + 1)]
+    back = [[None] * (R + 1) for _ in range(T + 1)]
+    for i in range(1, T + 1):
+        dp[i][0] = dp[i - 1][0] - SKIP_PENALTY
+        back[i][0] = "omit"
+    for j in range(1, R + 1):
+        dp[0][j] = dp[0][j - 1] - SKIP_PENALTY
+        back[0][j] = "ins"
+
+    pair_cache: Dict[Tuple[int, int], Tuple[float, float, float, bool]] = {}
+    for i in range(1, T + 1):
+        t_tone = evaluated_syllables[i - 1].get("target_tone", 5)
+        for j in range(1, R + 1):
+            cand_clean, cand_tone = rec_tokens[j - 1]
+            res = _eval_pair(evaluated_syllables[i - 1], cand_clean, cand_tone)
+            pair_cache[(i - 1, j - 1)] = res
+            tone_bonus = 2.0 if cand_tone == t_tone else 0.0
+            match_val = dp[i - 1][j - 1] + res[0] + tone_bonus
+            omit_val = dp[i - 1][j] - SKIP_PENALTY
+            ins_val = dp[i][j - 1] - SKIP_PENALTY
+            if match_val >= omit_val and match_val >= ins_val:
+                dp[i][j] = match_val
+                back[i][j] = "match"
+            elif omit_val >= ins_val:
+                dp[i][j] = omit_val
+                back[i][j] = "omit"
+            else:
+                dp[i][j] = ins_val
+                back[i][j] = "ins"
+
+    aligned_rec_for_target: List[Optional[int]] = [None] * T
+    matched_rec_count = 0
+    ci, cj = T, R
+    while ci > 0 or cj > 0:
+        move = back[ci][cj]
+        if move == "match":
+            aligned_rec_for_target[ci - 1] = cj - 1
+            matched_rec_count += 1
+            ci -= 1
+            cj -= 1
+        elif move == "omit":
+            ci -= 1
+        else:
+            cj -= 1
+
+    extra_insertions = max(0, R - matched_rec_count)
 
     words_out: List[Dict[str, Any]] = []
     word_scores: List[float] = []
@@ -569,44 +671,35 @@ def call_groq_whisper_pronunciation_api(
         t_hanzi = syl.get("hanzi", "")
         t_clean = syl.get("clean_pinyin", "")
         t_ini, t_fin = split_pinyin_initial_final(t_clean)
+        r_idx = aligned_rec_for_target[idx]
 
-        # Find best matching syllable in the recognized candidates (within window)
-        best_init_s = 10.0
-        best_fin_s = 10.0
-        best_w_acc = 10.0
-
-        search_indices = list(range(max(0, idx - 1), min(len(rec_clean_pinyins), idx + 2)))
-        if not search_indices and rec_clean_pinyins:
-            search_indices = [len(rec_clean_pinyins) - 1]
-
-        for r_idx in search_indices:
-            cand_clean = rec_clean_pinyins[r_idx]
-            r_ini, r_fin = split_pinyin_initial_final(cand_clean)
-            cand_init_s = score_initial_similarity(t_ini, r_ini, acoustic_conf) if t_ini else score_final_similarity(t_ini, t_fin, r_ini, r_fin, acoustic_conf)
-            cand_fin_s = score_final_similarity(t_ini, t_fin, r_ini, r_fin, acoustic_conf)
-            cand_w_acc = (0.45 * cand_init_s + 0.55 * cand_fin_s) if t_ini else cand_fin_s
-
-            if cand_w_acc > best_w_acc:
-                best_w_acc = cand_w_acc
-                best_init_s = cand_init_s
-                best_fin_s = cand_fin_s
-
-        # If neither initial nor final has any phonetic similarity (both < 40 -> completely unrelated sound)
-        if best_init_s < 40.0 and best_fin_s < 40.0:
-            best_init_s = 10.0
-            best_fin_s = 10.0
-            best_w_acc = 10.0
-
-        if best_w_acc >= 55.0:
-            matched_count += 1
-            err_type = "None"
+        if r_idx is None:
+            # Omitted target syllable (missing or swapped out of order)
+            best_w_acc = 0.0
+            best_init_s = 0.0
+            best_fin_s = 0.0
+            err_type = "Omission"
+            phonemes_list = []
+            if t_ini:
+                phonemes_list.append({"Phoneme": t_ini, "AccuracyScore": 0.0})
+            phonemes_list.append({"Phoneme": t_fin or t_clean, "AccuracyScore": 0.0})
         else:
-            err_type = "Mispronunciation"
+            best_w_acc, best_init_s, best_fin_s, has_extra_initial = pair_cache[(idx, r_idx)]
+            if best_w_acc >= 55.0:
+                matched_count += 1
+                err_type = "None"
+            else:
+                err_type = "Mispronunciation"
 
-        phonemes_list = []
-        if t_ini:
-            phonemes_list.append({"Phoneme": t_ini, "AccuracyScore": round(best_init_s, 1)})
-        phonemes_list.append({"Phoneme": t_fin or t_clean, "AccuracyScore": round(best_fin_s, 1)})
+            phonemes_list = []
+            if t_ini:
+                phonemes_list.append({"Phoneme": t_ini, "AccuracyScore": round(best_init_s, 1)})
+                phonemes_list.append({"Phoneme": t_fin or t_clean, "AccuracyScore": round(best_fin_s, 1)})
+            elif has_extra_initial:
+                phonemes_list.append({"Phoneme": "(extra_initial)", "AccuracyScore": round(best_init_s, 1)})
+                phonemes_list.append({"Phoneme": t_fin or t_clean, "AccuracyScore": round(best_fin_s, 1)})
+            else:
+                phonemes_list.append({"Phoneme": t_fin or t_clean, "AccuracyScore": round(best_fin_s, 1)})
 
         words_out.append({
             "Word": t_hanzi,
@@ -616,25 +709,29 @@ def call_groq_whisper_pronunciation_api(
         })
         word_scores.append(best_w_acc)
 
-    overall_acc = float(np.mean(word_scores)) if word_scores else 0.0
-    completeness = 100.0 * float(matched_count) / float(max(1, len(evaluated_syllables)))
+    raw_overall_acc = float(np.mean(word_scores)) if word_scores else 0.0
+    total_spoken_or_target = max(1, len(evaluated_syllables) + extra_insertions)
+    insertion_scale = float(len(evaluated_syllables)) / float(total_spoken_or_target)
+    overall_acc = raw_overall_acc * insertion_scale
+    completeness = 100.0 * float(matched_count) / float(total_spoken_or_target)
 
-    # Smooth fluency & pron_score calculation:
-    # - Strictly penalize when overall_acc < 35 (unrelated word / gibberish)
-    # - Gently reward partial / near-accurate beginner pronunciation (overall_acc >= 55)
     if overall_acc < 35.0:
         fluency = overall_acc
         pron_score = overall_acc
     else:
-        fluency = float(np.clip(78.0 + 18.0 * acoustic_conf, 72.0, 96.0))
+        fluency = float(np.clip((78.0 + 18.0 * acoustic_conf) * insertion_scale, 35.0, 96.0))
         pron_score = 0.75 * overall_acc + 0.15 * fluency + 0.10 * max(completeness, overall_acc)
 
-    # Display canonical targetHanzi if every syllable is a homophone (exact pinyin match)
+    # Display canonical targetHanzi ONLY when both pinyin AND tone match (distinguishes 买 mǎi vs 卖 mài)
     rec_exact_homophone = (
-        len(rec_clean_pinyins) == len(evaluated_syllables)
-        and all(rec_clean_pinyins[i] == evaluated_syllables[i].get("clean_pinyin") for i in range(len(evaluated_syllables)))
+        len(rec_tokens) == len(evaluated_syllables)
+        and all(
+            rec_tokens[i][0] == evaluated_syllables[i].get("clean_pinyin")
+            and rec_tokens[i][1] in (evaluated_syllables[i].get("target_tone"), evaluated_syllables[i].get("base_tone"))
+            for i in range(len(evaluated_syllables))
+        )
     )
-    display_text = target_text if rec_exact_homophone else clean_rec
+    display_text = target_clean_text if rec_exact_homophone else clean_rec
 
     return {
         "RecognitionStatus": "Success",
@@ -647,6 +744,7 @@ def call_groq_whisper_pronunciation_api(
                 "FluencyScore": round(fluency, 1),
                 "CompletenessScore": round(completeness, 1),
                 "PronScore": round(pron_score, 1),
+                "ExtraInsertionCount": extra_insertions,
                 "Words": words_out
             }
         ]
@@ -672,21 +770,38 @@ def merge_azure_and_local_assessment(
     rec_status = azure_data.get("RecognitionStatus", "")
     nbest_list = azure_data.get("NBest")
     if rec_status != "Success" or not isinstance(nbest_list, list) or len(nbest_list) == 0:
-        logger.info(f"Cloud AI RecognitionStatus='{rec_status}' with empty NBest; falling back to local DSP report.")
-        return None
+        logger.info(f"Cloud AI RecognitionStatus='{rec_status}' with empty NBest; rejecting as not_scorable instead of DSP fallback.")
+        return {
+            "status": "not_scorable",
+            "targetText": target_text,
+            "targetPinyin": target_pinyin,
+            "recognizedText": None,
+            "overallScore": None,
+            "confidence": "LOW",
+            "summaryVi": "Hệ thống nhận diện giọng nói AI không nghe rõ từ mục tiêu trong bản ghi âm.",
+            "components": {
+                "tonesFeedback": "Không thể tách thanh điệu vì bản ghi âm chưa rõ lời nói."
+            },
+            "syllables": [],
+            "retryAdvice": "Vui lòng giữ micro gần hơn, đọc to rõ ràng từ mục tiêu và thử lại.",
+            "limitations": f"Cloud ASR trả về trạng thái '{rec_status}'."
+        }
 
     nbest = nbest_list[0]
     raw_display = str(nbest.get("Display") or nbest.get("Lexical") or "").strip()
-    recognized_text = raw_display.strip(" 。，！？、.!?,;；：:")
-    if not recognized_text:
-        recognized_text = target_text
+    cleaned_display = raw_display.strip(" 。，！？、.!?,;；：:")
+    recognized_text = cleaned_display if cleaned_display else None
 
     accuracy_score = float(nbest.get("AccuracyScore", 0.0))
     fluency_score = float(nbest.get("FluencyScore", accuracy_score))
     completeness_score = float(nbest.get("CompletenessScore", 100.0))
     azure_conf = float(nbest.get("Confidence", 0.85))
+    extra_insertions = int(nbest.get("ExtraInsertionCount", 0) or 0)
 
-    words = nbest.get("Words") or []
+    raw_words = nbest.get("Words") or []
+    insertion_word_count = sum(1 for w in raw_words if str(w.get("ErrorType", "")) == "Insertion")
+    extra_insertions = max(extra_insertions, insertion_word_count)
+    words = [w for w in raw_words if str(w.get("ErrorType", "")) != "Insertion"]
 
     enriched_syllables: List[Dict[str, Any]] = []
     init_scores: List[Tuple[str, str, int]] = []   # (hanzi, initial_str, score)
@@ -698,17 +813,8 @@ def merge_azure_and_local_assessment(
         clean_py = syl_copy.get("clean_pinyin", "")
         initial_py, final_py = split_pinyin_initial_final(clean_py)
 
-        # Match word from Words list
-        matched_word = None
-        if idx < len(words) and words[idx].get("Word") == hanzi_char:
-            matched_word = words[idx]
-        else:
-            for w in words:
-                if w.get("Word") == hanzi_char:
-                    matched_word = w
-                    break
-            if matched_word is None and idx < len(words):
-                matched_word = words[idx]
+        # Strict sequential index alignment (do not scan out-of-order words)
+        matched_word = words[idx] if idx < len(words) else None
 
         local_tone_score = float(syl_copy.get("score", 70))
 
@@ -717,7 +823,13 @@ def merge_azure_and_local_assessment(
             err_type = str(matched_word.get("ErrorType", "None"))
             phonemes = matched_word.get("Phonemes") or []
 
-            if initial_py:
+            if err_type == "Omission":
+                w_acc = 0.0
+                init_s = 0.0 if initial_py else None
+                fin_s = 0.0
+                local_tone_score = 0.0
+                syl_copy["tone_correct"] = False
+            elif initial_py:
                 if len(phonemes) >= 2:
                     init_s = float(phonemes[0].get("AccuracyScore", w_acc))
                     fin_s = float(np.mean([float(p.get("AccuracyScore", w_acc)) for p in phonemes[1:]]))
@@ -728,42 +840,42 @@ def merge_azure_and_local_assessment(
                     init_s = w_acc
                     fin_s = w_acc
             else:
-                init_s = None
-                if len(phonemes) >= 1:
-                    fin_s = float(np.mean([float(p.get("AccuracyScore", w_acc)) for p in phonemes]))
+                if len(phonemes) >= 2:
+                    # Extraneous consonant initial reported for zero-initial target
+                    init_s = float(phonemes[0].get("AccuracyScore", w_acc))
+                    fin_s = float(np.mean([float(p.get("AccuracyScore", w_acc)) for p in phonemes[1:]]))
+                elif len(phonemes) == 1:
+                    init_s = None
+                    fin_s = float(phonemes[0].get("AccuracyScore", w_acc))
+                    if w_acc < 60.0:
+                        fin_s = min(fin_s, w_acc)
                 else:
+                    init_s = None
                     fin_s = w_acc
         else:
-            w_acc = accuracy_score
-            err_type = "None"
-            init_s = accuracy_score if initial_py else None
-            fin_s = accuracy_score
+            w_acc = 0.0
+            err_type = "Omission"
+            init_s = 0.0 if initial_py else None
+            fin_s = 0.0
+            local_tone_score = 0.0
+            syl_copy["tone_correct"] = False
 
-        # 1. Gibberish / Unrelated Syllable Gate:
-        # Only suppress tone score when phonetic accuracy is < 35 (neither initial nor final is even close)
-        if w_acc < 35.0:
+        # Suppress tone score when syllable is omitted or completely unrelated (< 35 phonetic accuracy)
+        # Preserve authentic local Chao 5-Scale tone classification & score when >= 35 (no fake w_acc override)
+        if err_type == "Omission" or w_acc < 35.0:
             syl_copy["tone_correct"] = False
             local_tone_score = min(local_tone_score, w_acc)
-        else:
-            # 2. Beginner-Friendly Tone Reconciliation:
-            # In Mandarin, beginners often pronounce the right syllable (w_acc >= 68) with a slightly
-            # shallow pitch contour. Give smooth partial credit for tone (>= 62) so one slight pitch
-            # wobble doesn't tank a recognizable word!
-            if w_acc >= 80.0 and err_type == "None" and not syl_copy.get("tone_correct", False):
-                syl_copy["tone_correct"] = True
-                syl_copy["detected_tone"] = syl_copy.get("target_tone", syl_copy.get("detected_tone"))
-                local_tone_score = max(local_tone_score, 78.0)
-            elif w_acc >= 62.0 and local_tone_score < 60.0:
-                local_tone_score = max(local_tone_score, 60.0)
 
-        # 3. Balanced 3-Dimension Syllable Score:
+        # Balanced 3-Dimension Syllable Score:
         # 30% Initial (Thanh mẫu) + 35% Final (Vận mẫu) + 35% Tone (Thanh điệu)
         if init_s is not None:
             hybrid_syl_score = int(round(0.30 * init_s + 0.35 * fin_s + 0.35 * local_tone_score))
+            if init_s < 35.0:
+                hybrid_syl_score = min(hybrid_syl_score, int(round(35.0 + 0.5 * init_s)))
         else:
             hybrid_syl_score = int(round(0.65 * fin_s + 0.35 * local_tone_score))
 
-        if w_acc < 35.0:
+        if err_type == "Omission" or w_acc < 35.0:
             hybrid_syl_score = min(hybrid_syl_score, int(round(w_acc)))
 
         syl_copy["initial"] = initial_py
@@ -782,8 +894,10 @@ def merge_azure_and_local_assessment(
 
         enriched_syllables.append(syl_copy)
 
-    # Overall score is the mean of the 3-dimension syllable scores (smooth, zero cliff-edge drops!)
+    # Overall score is the mean of the 3-dimension syllable scores, scaled down for extra inserted syllables
     overall_score = int(round(np.mean([s["score"] for s in enriched_syllables]))) if enriched_syllables else int(round(accuracy_score))
+    if extra_insertions > 0 and enriched_syllables:
+        overall_score = int(round(overall_score * (float(len(enriched_syllables)) / float(len(enriched_syllables) + extra_insertions))))
     local_tone_avg = float(np.mean([s["tone_score"] for s in enriched_syllables])) if enriched_syllables else accuracy_score
 
     # Only cap when the entire word is completely unrelated gibberish (accuracy_score < 35)
@@ -890,6 +1004,25 @@ def merge_azure_and_local_assessment(
     }
 
 
+def _build_engine_unavailable_report(target_text: str, target_pinyin: str, reason: str) -> Dict[str, Any]:
+    return {
+        "status": "engine_unavailable",
+        "targetText": target_text,
+        "targetPinyin": target_pinyin,
+        "recognizedText": None,
+        "overallScore": None,
+        "confidence": "LOW",
+        "summaryVi": "Hệ thống chấm phát âm AI đám mây (ASR) tạm thời gián đoạn hoặc quá thời gian chờ.",
+        "pronunciationFeedback": "Không thể kết nối máy chủ nhận diện giọng nói AI. Điểm số chưa được ghi nhận để bảo toàn lịch ôn tập SRS.",
+        "components": {
+            "tonesFeedback": "Chưa thể đánh giá vì dịch vụ nhận diện giọng nói đám mây đang gián đoạn."
+        },
+        "syllables": [],
+        "retryAdvice": "Vui lòng thử ghi âm lại sau ít giây hoặc kiểm tra kết nối mạng.",
+        "limitations": reason
+    }
+
+
 def assess_with_azure_hybrid(
     pcm: np.ndarray,
     sr: int,
@@ -900,8 +1033,9 @@ def assess_with_azure_hybrid(
 ) -> Optional[Dict[str, Any]]:
     """
     Entry point for Hybrid Cloud AI (Azure Speech or Groq Whisper Large-v3) + Local DSP assessment.
-    If configured and reachable, returns the enriched hybrid assessment report.
-    Otherwise returns None so the caller seamlessly falls back to the local Chao 5-Scale report.
+    When Cloud AI is disabled (AZURE_SPEECH_ENABLED=false or unconfigured), returns None so the caller uses Local DSP.
+    When Cloud AI is enabled/configured, any Cloud ASR error or timeout returns status='engine_unavailable'
+    rather than substituting pure local DSP scores into SRS scheduling.
     """
     api_key, region_or_provider, configured = get_azure_config()
     if not configured:
@@ -924,7 +1058,12 @@ def assess_with_azure_hybrid(
                 region=region_or_provider
             )
         if cloud_json is None:
-            return None
+            logger.warning(f"Cloud ASR ({region_or_provider}) failed or timed out for '{target_text}'; returning engine_unavailable.")
+            return _build_engine_unavailable_report(
+                target_text,
+                target_pinyin,
+                f"Cloud ASR ({region_or_provider}) không phản hồi hoặc quá thời gian chờ."
+            )
         return merge_azure_and_local_assessment(
             target_text=target_text,
             target_pinyin=target_pinyin,
@@ -934,4 +1073,8 @@ def assess_with_azure_hybrid(
         )
     except Exception as exc:
         logger.warning(f"Unexpected error in assess_with_azure_hybrid: {exc}")
-        return None
+        return _build_engine_unavailable_report(
+            target_text,
+            target_pinyin,
+            f"Lỗi kết nối Cloud ASR: {str(exc)}"
+        )

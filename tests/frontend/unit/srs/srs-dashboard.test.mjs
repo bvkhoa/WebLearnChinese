@@ -255,7 +255,7 @@ describe('SRS Dashboard Unit Tests (Task 9C.4)', () => {
       });
 
       assert.strictEqual(mockContext.statCardsDue.textContent, '9');
-      assert.strictEqual(mockContext.statCardsDueFlashcard.textContent, '4');
+      assert.strictEqual(mockContext.statCardsDueFlashcard.textContent, '0');
       assert.strictEqual(mockContext.statCardsDueReading.textContent, '4');
       assert.strictEqual(mockContext.statCardsDueListening.textContent, '3');
       assert.strictEqual(mockContext.statCardsDueWriting.textContent, '2');
@@ -329,13 +329,13 @@ describe('SRS Dashboard Unit Tests (Task 9C.4)', () => {
       assert.strictEqual(mockContext.statCardsDueFlashcard.textContent, '0');
       assert.strictEqual(mockContext.statCardsDueReading.textContent, '15');
 
-      // Legacy payload omitting cardsDueFlashcard falls back to cardsDueReading
+      // Payload omitting cardsDueFlashcard must default independently to 0 (no cross-skill fallback to cardsDueReading)
       SrsDashboardController.prototype.renderStatistics.call(mockContext, {
         cardsDue: 15,
         cardsDueReading: 15
       });
 
-      assert.strictEqual(mockContext.statCardsDueFlashcard.textContent, '15');
+      assert.strictEqual(mockContext.statCardsDueFlashcard.textContent, '0');
 
       // Account with positive cardsDueFlashcard: 8 and cardsDueReading: 15
       SrsDashboardController.prototype.renderStatistics.call(mockContext, {

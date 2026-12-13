@@ -9896,6 +9896,9 @@ export class SrsReviewController {
     this.hasCompletedReadingForCurrentCard = false;
     this.isSubmittingReading = false;
     this.currentReadingScore = null;
+    this.isStartingReadingRecording = false;
+    this.readingSessionToken = 0;
+    this.readingVadSuspended = false;
 
     // Backward compatibility fields
     this.mode = 'DUE_CARDS';
@@ -10557,9 +10560,7 @@ export class SrsReviewController {
         if (this.dom.readingPinyinMeaningBox) {
           const isHidden = this.dom.readingPinyinMeaningBox.classList.contains('d-none');
           this.dom.readingPinyinMeaningBox.classList.toggle('d-none', !isHidden);
-          this.dom.btnReadingTogglePinyin.textContent = isHidden
-            ? '🙈 Ẩn phiên âm & nghĩa'
-            : '👁️ Xem trước phiên âm & nghĩa';
+          this.syncReadingPinyinToggleLabel();
         }
       });
     }
@@ -10613,19 +10614,13 @@ export class SrsReviewController {
 
     if (this.dom.btnReadingRecordAgain) {
       this.dom.btnReadingRecordAgain.addEventListener('click', () => {
-        this.cleanUpReadingMedia();
-        this.currentReadingScore = null;
-        this.hasCompletedReadingForCurrentCard = false;
-        this.setReadingState('ready');
+        this.resetReadingAttemptToReady();
       });
     }
 
     if (this.dom.btnReadingTryAgain) {
       this.dom.btnReadingTryAgain.addEventListener('click', () => {
-        this.cleanUpReadingMedia();
-        this.currentReadingScore = null;
-        this.hasCompletedReadingForCurrentCard = false;
-        this.setReadingState('ready');
+        this.resetReadingAttemptToReady();
       });
     }
 
@@ -10805,6 +10800,9 @@ export class SrsReviewController {
   async switchMode(mode) {
     if (this.activeMode === mode) return;
     speechController.cancel();
+    if (this.activeMode === 'reading') {
+      this.cleanUpReadingMedia();
+    }
     if (mode !== 'listening') {
       this._autoPlayedListeningCardKey = null;
     }
@@ -10821,6 +10819,9 @@ export class SrsReviewController {
 
     try {
       await this.fetchDueCounts();
+      if (authManager.isAuthenticated()) {
+        await this.rehydrateCurriculumProgressIfEmpty();
+      }
     } catch (_) {}
 
     if (this.sessionQueue && this.sessionQueue.length > 0 && !this.dom.activeSession?.classList.contains('d-none')) {
@@ -11023,17 +11024,21 @@ export class SrsReviewController {
   async rehydrateCurriculumProgressIfEmpty() {
     if (!authManager.isAuthenticated()) return;
     try {
-      const current = getProgress(this.activeMode || 'flashcard');
-      const hasAnyProgress = current && Object.keys(current).some(k => 
+      const mode = (this.activeMode || 'flashcard').toLowerCase();
+      const cardTypeMap = { flashcard: 'FLASHCARD', writing: 'WRITING', listening: 'LISTENING', reading: 'READING' };
+      const targetCardType = cardTypeMap[mode] || 'FLASHCARD';
+
+      const current = getProgress(mode);
+      const hasAnyProgress = current && Object.keys(current).some(k =>
         ['hsk1', 'hsk2', 'hsk3', 'radicals50', 'radicals214'].includes(k) && Object.keys(current[k] || {}).length > 0
       );
 
-      // If local storage already has curriculum progress for this user, do not overwrite
+      // If local storage already has curriculum progress for this skill mode, do not overwrite
       if (hasAnyProgress) {
         return;
       }
 
-      const res = await apiClient('/srs/curriculum-progress');
+      const res = await apiClient(`/srs/curriculum-progress?cardType=${encodeURIComponent(targetCardType)}`);
       if (!res) return;
 
       const lessonProgress = res.lessonProgress || {};
@@ -11137,14 +11142,8 @@ export class SrsReviewController {
         }
       }
 
-      // Save into flashcard mode and initialize other empty modes
-      for (const m of ['flashcard', 'writing', 'listening', 'reading']) {
-        const mProgress = getProgress(m);
-        const mHasProgress = mProgress && Object.keys(mProgress).some(k => ['hsk1', 'hsk2', 'hsk3', 'radicals50', 'radicals214'].includes(k) && Object.keys(mProgress[k] || {}).length > 0);
-        if (!mHasProgress) {
-          saveProgress(m, rehydrated);
-        }
-      }
+      // Save strictly into the active skill mode (never cross-contaminate other skills)
+      saveProgress(mode, rehydrated);
 
       this.updateCurriculaShelfMetrics();
     } catch (err) {
@@ -14535,6 +14534,39 @@ export class SrsReviewController {
   }
 
   /**
+   * Synchronizes the Pinyin preview toggle button text with #readingPinyinMeaningBox visibility.
+   */
+  syncReadingPinyinToggleLabel() {
+    if (!this.dom?.btnReadingTogglePinyin) return;
+    const isHidden = this.dom.readingPinyinMeaningBox
+      ? this.dom.readingPinyinMeaningBox.classList.contains('d-none')
+      : true;
+    this.dom.btnReadingTogglePinyin.textContent = isHidden
+      ? '👁️ Xem trước phiên âm & nghĩa'
+      : '🙈 Ẩn phiên âm & nghĩa';
+    this.dom.btnReadingTogglePinyin.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+  }
+
+  /**
+   * Resets the current Reading attempt back to State A (Ready) with clean controls.
+   */
+  resetReadingAttemptToReady() {
+    this.cleanUpReadingMedia();
+    this.currentReadingScore = null;
+    this.hasCompletedReadingForCurrentCard = false;
+    if (this.dom?.btnReadingNext) {
+      this.dom.btnReadingNext.classList.add('writing-next-hidden');
+      this.dom.btnReadingNext.setAttribute('aria-hidden', 'true');
+      this.dom.btnReadingNext.setAttribute('tabindex', '-1');
+    }
+    if (this.dom?.readingPinyinMeaningBox) {
+      this.dom.readingPinyinMeaningBox.classList.add('d-none');
+    }
+    this.syncReadingPinyinToggleLabel();
+    this.setReadingState('ready');
+  }
+
+  /**
    * Dedicated Reading Room rendering (Unified Single Card layout).
    * @param {Object} card
    */
@@ -14556,7 +14588,6 @@ export class SrsReviewController {
     if (this.dom.readingPrivacyNotice) {
       const isDismissed = typeof localStorage !== 'undefined' && localStorage.getItem('srs_reading_privacy_dismissed') === '1';
       this.dom.readingPrivacyNotice.classList.toggle('d-none', isDismissed);
-      this.dom.readingPrivacyNotice.style.display = 'none';
     }
 
     // Target Hanzi
@@ -14580,9 +14611,7 @@ export class SrsReviewController {
     if (this.dom.readingPinyinMeaningBox) {
       this.dom.readingPinyinMeaningBox.classList.add('d-none');
     }
-    if (this.dom.btnReadingTogglePinyin) {
-      this.dom.btnReadingTogglePinyin.textContent = '👁️ Xem trước phiên âm & nghĩa';
-    }
+    this.syncReadingPinyinToggleLabel();
 
     // Reset next button (hidden until completed)
     if (this.dom.btnReadingNext) {
@@ -14602,11 +14631,15 @@ export class SrsReviewController {
    * Starts microphone recording in Reading mode.
    */
   async startReadingRecording() {
+    if (this.isStartingReadingRecording) return;
     if (this.readingRecorder && this.readingRecorder.state === 'recording') return;
+    this.isStartingReadingRecording = true;
     speechController.cancel();
     this.cleanUpReadingMedia();
+    const sessionToken = this.readingSessionToken;
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      this.isStartingReadingRecording = false;
       this.showReadingError(
         'Không thể truy cập micro',
         'Trình duyệt hoặc môi trường hiện tại không hỗ trợ Web Audio / getUserMedia (yêu cầu ngữ cảnh bảo mật HTTPS hoặc localhost).',
@@ -14617,26 +14650,44 @@ export class SrsReviewController {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (this.readingSessionToken !== sessionToken) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        return;
+      }
       this.readingStream = stream;
 
       // Real-time Web Audio API Energy & Voice Activity Detection (Client VAD)
       this.readingPeakRms = 0;
       this.readingSpeechFrames = 0;
+      this.readingVadSuspended = false;
       const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
       if (AudioCtx) {
         try {
           const audioCtx = new AudioCtx();
+          if (typeof audioCtx.resume === 'function' && audioCtx.state === 'suspended') {
+            await audioCtx.resume().catch(() => {});
+          }
+          if (this.readingSessionToken !== sessionToken) {
+            try { if (audioCtx.state !== 'closed') audioCtx.close(); } catch (e) {}
+            try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+            this.readingStream = null;
+            return;
+          }
           const source = audioCtx.createMediaStreamSource(stream);
           const analyser = audioCtx.createAnalyser();
           analyser.fftSize = 512;
           source.connect(analyser);
           this.readingAudioContext = audioCtx;
           this.readingAnalyser = analyser;
+          this.readingVadSuspended = (audioCtx.state === 'suspended');
 
           const buffer = new Float32Array(analyser.fftSize);
           this.readingVadInterval = setInterval(() => {
             if (!this.readingAnalyser) return;
             try {
+              if (this.readingAudioContext && this.readingAudioContext.state === 'running') {
+                this.readingVadSuspended = false;
+              }
               this.readingAnalyser.getFloatTimeDomainData(buffer);
               let sumSq = 0;
               for (let i = 0; i < buffer.length; i++) {
@@ -14652,11 +14703,14 @@ export class SrsReviewController {
             } catch (e) {}
           }, 100);
         } catch (e) {
+          this.readingVadSuspended = true;
           console.warn('[SRS Reading] Web Audio VAD setup note:', e);
         }
+      } else {
+        this.readingVadSuspended = true;
       }
 
-      let mimeType = 'audio/webm';
+      let mimeType = '';
       if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
         if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
           mimeType = 'audio/webm;codecs=opus';
@@ -14664,6 +14718,8 @@ export class SrsReviewController {
           mimeType = 'audio/webm';
         } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
           mimeType = 'audio/ogg;codecs=opus';
+        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+          mimeType = 'audio/mp4';
         }
       }
 
@@ -14672,13 +14728,15 @@ export class SrsReviewController {
       this.readingRecorder = recorder;
 
       recorder.ondataavailable = (event) => {
+        if (this.readingSessionToken !== sessionToken) return;
         if (event.data && event.data.size > 0) {
           this.readingAudioChunks.push(event.data);
         }
       };
 
       recorder.onstop = () => {
-        const finalBlob = new Blob(this.readingAudioChunks, { type: recorder.mimeType || 'audio/webm' });
+        if (this.readingSessionToken !== sessionToken) return;
+        const finalBlob = new Blob(this.readingAudioChunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
         this.handleRecordingFinished(finalBlob);
       };
 
@@ -14709,6 +14767,7 @@ export class SrsReviewController {
 
     } catch (err) {
       console.warn('[SRS Reading] Microphone permission or capture failed:', err);
+      this.cleanUpReadingMedia();
       const isDenied = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError';
       this.showReadingError(
         isDenied ? 'Chưa cấp quyền micro' : 'Không thể kích hoạt micro',
@@ -14717,6 +14776,8 @@ export class SrsReviewController {
           : (err.message || 'Không thể bắt đầu ghi âm. Vui lòng kiểm tra thiết bị micro.'),
         'Nhấn vào biểu tượng ổ khóa/quyền trang web trên thanh địa chỉ trình duyệt để cấp quyền micro.'
       );
+    } finally {
+      this.isStartingReadingRecording = false;
     }
   }
 
@@ -14732,6 +14793,19 @@ export class SrsReviewController {
       clearTimeout(this.readingAutoStopTimeout);
       this.readingAutoStopTimeout = null;
     }
+    if (this.readingVadInterval) {
+      clearInterval(this.readingVadInterval);
+      this.readingVadInterval = null;
+    }
+    if (this.readingAudioContext) {
+      try {
+        if (this.readingAudioContext.state !== 'closed') {
+          this.readingAudioContext.close();
+        }
+      } catch (e) {}
+      this.readingAudioContext = null;
+    }
+    this.readingAnalyser = null;
 
     if (this.readingRecorder && this.readingRecorder.state === 'recording') {
       try {
@@ -14763,6 +14837,7 @@ export class SrsReviewController {
    * @param {Blob} audioBlob
    */
   async handleRecordingFinished(audioBlob) {
+    const requestToken = this.readingSessionToken;
     if (!audioBlob || audioBlob.size < 500) {
       this.showReadingError(
         'Bản ghi âm quá ngắn',
@@ -14772,8 +14847,9 @@ export class SrsReviewController {
       return;
     }
 
-    // Client-side VAD check: Reject pure silence or faint background hiss before sending to server
-    const vadActive = Boolean(this.readingAudioContext || typeof this.readingSpeechFrames === 'number' || (typeof this.readingPeakRms === 'number' && this.readingPeakRms >= 0));
+    // Client-side VAD check (skip only if browser AudioContext remained suspended and couldn't sample)
+    const vadNotSuspended = this.readingAudioContext ? this.readingAudioContext.state !== 'suspended' : !this.readingVadSuspended;
+    const vadActive = Boolean(vadNotSuspended && (this.readingAudioContext || typeof this.readingSpeechFrames === 'number' || (typeof this.readingPeakRms === 'number' && this.readingPeakRms >= 0)));
     if (vadActive && (this.readingPeakRms || 0) < 0.015 && (this.readingSpeechFrames || 0) < 2) {
       this.cleanUpReadingMedia();
       this.showReadingError(
@@ -14800,7 +14876,9 @@ export class SrsReviewController {
 
     try {
       const formData = new FormData();
-      formData.append('audio', audioBlob, 'reading.webm');
+      const blobMime = String(audioBlob.type || '').toLowerCase();
+      const fileExt = blobMime.includes('mp4') ? 'mp4' : (blobMime.includes('ogg') ? 'ogg' : (blobMime.includes('wav') ? 'wav' : 'webm'));
+      formData.append('audio', audioBlob, `reading.${fileExt}`);
       formData.append('itemType', card.itemType || 'VOCABULARY');
       formData.append('itemId', String(card.itemId || 1));
       formData.append('targetHanzi', card.hanzi || card.character || '');
@@ -14812,9 +14890,11 @@ export class SrsReviewController {
         body: formData
       });
 
+      if (requestToken !== this.readingSessionToken) return;
       this.handleAssessmentResponse(response, card);
 
     } catch (err) {
+      if (requestToken !== this.readingSessionToken) return;
       console.error('[SRS Reading] Assessment failed:', err);
       this.cleanUpReadingMedia();
       const status = err.status;
@@ -14942,6 +15022,7 @@ export class SrsReviewController {
       if (this.dom.readingPinyinMeaningBox) {
         this.dom.readingPinyinMeaningBox.classList.remove('d-none');
       }
+      this.syncReadingPinyinToggleLabel();
 
       // Show and focus Next button
       if (this.dom.btnReadingNext) {
@@ -15031,6 +15112,7 @@ export class SrsReviewController {
     if (this.dom.readingPinyinMeaningBox) {
       this.dom.readingPinyinMeaningBox.classList.remove('d-none');
     }
+    this.syncReadingPinyinToggleLabel();
 
     // Enable skip button and try-again button so learner is never stuck
     if (this.dom.btnReadingSkipOnError) {
@@ -15081,6 +15163,7 @@ export class SrsReviewController {
    * Cleans up microphone streams, audio contexts, object URLs, and timers.
    */
   cleanUpReadingMedia() {
+    this.readingSessionToken = (this.readingSessionToken || 0) + 1;
     if (this.readingRecordTimer) {
       clearInterval(this.readingRecordTimer);
       this.readingRecordTimer = null;
@@ -15089,10 +15172,16 @@ export class SrsReviewController {
       clearTimeout(this.readingAutoStopTimeout);
       this.readingAutoStopTimeout = null;
     }
-    if (this.readingRecorder && this.readingRecorder.state !== 'inactive') {
+    if (this.readingRecorder) {
       try {
-        this.readingRecorder.stop();
+        this.readingRecorder.ondataavailable = null;
+        this.readingRecorder.onstop = null;
       } catch (e) {}
+      if (this.readingRecorder.state !== 'inactive') {
+        try {
+          this.readingRecorder.stop();
+        } catch (e) {}
+      }
     }
     this.readingRecorder = null;
 
@@ -15101,6 +15190,14 @@ export class SrsReviewController {
         this.readingStream.getTracks().forEach(track => track.stop());
       } catch (e) {}
       this.readingStream = null;
+    }
+
+    if (this.currentUserAudioElement) {
+      try {
+        this.currentUserAudioElement.pause();
+        this.currentUserAudioElement.currentTime = 0;
+      } catch (e) {}
+      this.currentUserAudioElement = null;
     }
 
     if (this.currentUserAudioUrl) {
@@ -15124,6 +15221,7 @@ export class SrsReviewController {
       this.readingAudioContext = null;
     }
     this.readingAnalyser = null;
+    this.readingVadSuspended = false;
     this.readingPeakRms = 0;
     this.readingSpeechFrames = 0;
     this.readingAudioChunks = [];
@@ -15159,7 +15257,7 @@ export class SrsReviewController {
       // - 60 <= Score < 85: 3 (Tốt)
       // - 45 <= Score < 60: 2 (Khó)
       // - Score < 45: 1 (Học lại - Requeue về cuối phiên học)
-      const score = typeof this.currentReadingScore === 'number' ? this.currentReadingScore : 70;
+      const score = typeof this.currentReadingScore === 'number' ? this.currentReadingScore : 0;
       let readingRating = 4;
       if (score < 45) {
         readingRating = 1;
@@ -15310,29 +15408,10 @@ export class SrsReviewController {
           lessonId: card.lessonId || this.lessonId
         });
 
-        try {
-          await apiClient('/srs/review', {
-            method: 'POST',
-            body: payload
-          });
-        } catch (apiErr) {
-          // Backward-compatibility: If live backend hasn't finished deploying V33 yet and rejects 'FLASHCARD'
-          // with validation error on cardType, retry gracefully with legacy 'READING'
-          const isCardTypeValidationError = (apiErr?.status === 400 || apiErr?.code === 'VALIDATION_ERROR') && (
-            (apiErr.errors && Array.isArray(apiErr.errors) && apiErr.errors.some(e => String(e).toLowerCase().includes('cardtype'))) ||
-            (apiErr.message && String(apiErr.message).toLowerCase().includes('cardtype'))
-          );
-          if (payload.cardType === 'FLASHCARD' && isCardTypeValidationError) {
-            console.warn('[SRS Review] Backend rejected cardType FLASHCARD, retrying with legacy fallback READING');
-            payload.cardType = 'READING';
-            await apiClient('/srs/review', {
-              method: 'POST',
-              body: payload
-            });
-          } else {
-            throw apiErr;
-          }
-        }
+        await apiClient('/srs/review', {
+          method: 'POST',
+          body: payload
+        });
       }
 
       // Optimistic update of local due items cache

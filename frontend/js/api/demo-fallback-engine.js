@@ -119,7 +119,7 @@ class DemoFallbackEngine {
       this._data = saved;
     } else {
       const rawCards = (saved && saved.schemaVersion >= 10 && Array.isArray(saved.srsCards)) ? saved.srsCards : JSON.parse(JSON.stringify(SEED_SRS_CARDS));
-      const preservedCards = rawCards.map(c => (!c.cardType || c.cardType === 'READING') ? { ...c, cardType: 'FLASHCARD' } : c);
+      const preservedCards = rawCards.map(c => !c.cardType ? { ...c, cardType: 'FLASHCARD' } : c);
       const preservedReviews = (saved && Array.isArray(saved.srsReviews)) ? saved.srsReviews : [];
       const preservedNotes = (saved && Array.isArray(saved.notes)) ? saved.notes : [
         {
@@ -1182,8 +1182,10 @@ if (cleanPath === '/auth/logout' && method === 'POST') {
 
     if (cleanPath === '/srs/curriculum-progress' && method === 'GET') {
       const currentAccount = this.getCurrentAccount();
-      const userCards = (data.srsCards || []).filter(c => 
-        !c.accountId || c.accountId === currentAccount.accountId || (currentAccount.accountId === 1 && !c.accountId)
+      const skillFilter = query.cardType ? String(query.cardType).trim().toUpperCase() : null;
+      const userCards = (data.srsCards || []).filter(c =>
+        (!c.accountId || c.accountId === currentAccount.accountId || (currentAccount.accountId === 1 && !c.accountId)) &&
+        (!skillFilter || String(c.cardType || 'FLASHCARD').toUpperCase() === skillFilter)
       );
 
       const learnedVocabCards = userCards.filter(c => (c.itemType || 'VOCABULARY').toUpperCase() === 'VOCABULARY' && (!c.isNew || c.repetitions > 0));
@@ -1466,7 +1468,7 @@ if (cleanPath === '/auth/logout' && method === 'POST') {
           quarterNewCount,
           quarterReviewedCount: quarterReviewedSet.size,
           totalLearnedVocab: firstDateByItem.size,
-          totalSystemVocab: (Array.isArray(data.vocabularies) ? data.vocabularies.length : 1000)
+          totalSystemVocab: (Array.isArray(data.vocabulary) ? data.vocabulary.length : (Array.isArray(data.vocabularies) ? data.vocabularies.length : 1000))
             + (Array.isArray(data.radicals) ? data.radicals.length : 214)
         },
         buckets,

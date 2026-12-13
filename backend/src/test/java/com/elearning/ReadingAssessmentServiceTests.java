@@ -345,4 +345,36 @@ class ReadingAssessmentServiceTests {
 
         assertFalse(readingAssessmentService.isServiceAvailable());
     }
+
+    @Test
+    @DisplayName("assessReading accepts Safari/iOS video/mp4 and video/webm content types")
+    void testAssessReadingAcceptsVideoMp4AndWebmContentTypes() {
+        when(localSpeechConfig.isEnabled()).thenReturn(true);
+        Vocabulary vocab = new Vocabulary();
+        vocab.setVocabId(101L);
+        vocab.setHanzi("学");
+        vocab.setPinyin("xué");
+        vocab.setMeaningHanViet("Học");
+        when(vocabularyRepository.findById(101L)).thenReturn(Optional.of(vocab));
+
+        PronunciationAssessmentResponse okResp = new PronunciationAssessmentResponse();
+        okResp.setStatus("assessed");
+        okResp.setTargetText("学");
+        okResp.setTargetPinyin("xué");
+        okResp.setOverallScore(90);
+        okResp.setConfidence("HIGH");
+        okResp.setSummaryVi("Tốt");
+        when(localSpeechServiceClient.assessPronunciation(any(), eq("video/mp4"), eq("学"), eq("xué"), eq("Học")))
+                .thenReturn(okResp);
+        when(localSpeechServiceClient.assessPronunciation(any(), eq("video/webm"), eq("学"), eq("xué"), eq("Học")))
+                .thenReturn(okResp);
+
+        MockMultipartFile mp4Audio = new MockMultipartFile("audio", "speech.mp4", "video/mp4", new byte[300]);
+        PronunciationAssessmentResponse mp4Res = readingAssessmentService.assessReading(mp4Audio, "VOCABULARY", 101L);
+        assertEquals("assessed", mp4Res.getStatus());
+
+        MockMultipartFile webmAudio = new MockMultipartFile("audio", "speech.webm", "video/webm", new byte[300]);
+        PronunciationAssessmentResponse webmRes = readingAssessmentService.assessReading(webmAudio, "VOCABULARY", 101L);
+        assertEquals("assessed", webmRes.getStatus());
+    }
 }

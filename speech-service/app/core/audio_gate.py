@@ -134,12 +134,40 @@ def inspect_audio_quality(pcm: np.ndarray, sr: int = TARGET_SAMPLE_RATE) -> Dict
         signal_peak = float(np.percentile(frames, 90)) + 1e-6
         dynamic_range_db = 20.0 * math.log10(signal_peak / noise_floor)
         snr_db = dynamic_range_db  # Backwards compatibility alias
-        
+
         # Check voiced ratio (frames with energy > 2.8x noise floor)
         voiced_frames = np.sum(frames > (noise_floor * 2.8))
         voiced_ratio = float(voiced_frames) / float(len(frames))
-        
-        if dynamic_range_db < MIN_DYNAMIC_RANGE_DB:
+
+        # Continuous/sustained clean speech without intra-clip silence gaps has small p90/p10 contrast.
+        # Verify speech-band periodicity (75..500 Hz) so continuous speech passes while unpitched ambient/fan noise still fails.
+        is_continuous_voiced_speech = False
+        if (dynamic_range_db < MIN_DYNAMIC_RANGE_DB or voiced_ratio < 0.15 or voiced_frames < 8) and rms >= 0.025:
+            p_win = int(0.030 * sr)
+            p_hop = int(0.020 * sr)
+            min_lag = max(1, int(sr / 500.0))
+            max_lag = int(sr / 75.0)
+            periodic_frames = 0
+            total_p_frames = 0
+            for start in range(0, max(0, len(pcm) - p_win + 1), p_hop):
+                total_p_frames += 1
+                f_seg = pcm[start:start + p_win]
+                f_seg = f_seg - np.mean(f_seg)
+                f_rms_seg = float(np.sqrt(np.mean(f_seg ** 2)))
+                if f_rms_seg < 0.020:
+                    continue
+                ac = np.correlate(f_seg, f_seg, mode='full')
+                ac = ac[len(ac) // 2:]
+                if len(ac) > max_lag and ac[0] > 1e-9:
+                    norm_ac = float(np.max(ac[min_lag:max_lag + 1]) / ac[0])
+                    if norm_ac > 0.55:
+                        periodic_frames += 1
+            if total_p_frames > 0 and periodic_frames >= 8 and (float(periodic_frames) / float(total_p_frames)) >= 0.15:
+                is_continuous_voiced_speech = True
+                voiced_frames = max(int(voiced_frames), periodic_frames)
+                voiced_ratio = max(voiced_ratio, float(periodic_frames) / float(total_p_frames))
+
+        if not is_continuous_voiced_speech and dynamic_range_db < MIN_DYNAMIC_RANGE_DB:
             return {
                 "scorable": False,
                 "status": "not_scorable",
@@ -149,8 +177,8 @@ def inspect_audio_quality(pcm: np.ndarray, sr: int = TARGET_SAMPLE_RATE) -> Dict
                 "reason": f"Độ tương phản dải động / Dynamic Range không đạt chuẩn (ước tính: {dynamic_range_db:.1f} dB < {MIN_DYNAMIC_RANGE_DB} dB).",
                 "retry_advice": "Vui lòng di chuyển đến không gian yên tĩnh hơn để luyện đọc."
             }
-            
-        if voiced_ratio < 0.15 or voiced_frames < 8:
+
+        if not is_continuous_voiced_speech and (voiced_ratio < 0.15 or voiced_frames < 8):
             return {
                 "scorable": False,
                 "status": "not_scorable",

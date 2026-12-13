@@ -135,7 +135,7 @@ public class SrsMultiSkillServiceTests {
 
         when(lessonVocabularyRepository.existsApprovedLessonForVocabulary(101L)).thenReturn(true);
         when(userSrsSettingRepository.findByUser(testUserProfile)).thenReturn(Optional.empty());
-        when(reviewLogRepository.countNewItemsIntroducedToday(eq(testUserProfile), eq("VOCABULARY"), any(LocalDateTime.class)))
+        when(reviewLogRepository.countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("WRITING"), any(LocalDateTime.class)))
                 .thenReturn(0L);
 
         // No writing card exists yet
@@ -177,7 +177,7 @@ public class SrsMultiSkillServiceTests {
 
         when(lessonVocabularyRepository.existsApprovedLessonForVocabulary(102L)).thenReturn(true);
         when(userSrsSettingRepository.findByUser(testUserProfile)).thenReturn(Optional.empty());
-        when(reviewLogRepository.countNewItemsIntroducedToday(eq(testUserProfile), eq("VOCABULARY"), any(LocalDateTime.class)))
+        when(reviewLogRepository.countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("LISTENING"), any(LocalDateTime.class)))
                 .thenReturn(0L);
 
         when(cardProgressRepository.findByUserAndItemTypeAndItemIdAndCardType(testUserProfile, "VOCABULARY", 102L, "LISTENING"))
@@ -228,7 +228,7 @@ public class SrsMultiSkillServiceTests {
 
         when(lessonVocabularyRepository.existsApprovedLessonForVocabulary(103L)).thenReturn(true);
         when(userSrsSettingRepository.findByUser(testUserProfile)).thenReturn(Optional.empty());
-        when(reviewLogRepository.countNewItemsIntroducedToday(eq(testUserProfile), eq("VOCABULARY"), any(LocalDateTime.class)))
+        when(reviewLogRepository.countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("READING"), any(LocalDateTime.class)))
                 .thenReturn(0L);
 
         when(cardProgressRepository.findByUserAndItemTypeAndItemIdAndCardType(testUserProfile, "VOCABULARY", 103L, "READING"))
@@ -400,5 +400,71 @@ public class SrsMultiSkillServiceTests {
         assertThat(logCaptor.getValue().getCardType()).isEqualTo("LISTENING");
 
         verify(cardProgressRepository, never()).findByUserAndItemTypeAndItemId(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Daily new-card quota is isolated per skill: exhausting FLASHCARD quota does not block READING")
+    void testDailyQuotaIsolatedPerSkill_flashcardExhaustedStillAllowsReading() {
+        ReviewCardRequest readingReq = new ReviewCardRequest("VOCABULARY", 107L, "READING", 3, 5);
+        Vocabulary vocab = new Vocabulary("读", "dú", "du", "Độc", "Đọc");
+        vocab.setVocabId(107L);
+
+        when(vocabularyRepository.findByIdWithLock(107L)).thenReturn(Optional.of(vocab));
+        when(lessonVocabularyRepository.existsApprovedLessonForVocabulary(107L)).thenReturn(true);
+        when(userSrsSettingRepository.findByUser(testUserProfile)).thenReturn(Optional.empty());
+        when(cardProgressRepository.findByUserAndItemTypeAndItemIdAndCardType(testUserProfile, "VOCABULARY", 107L, "READING"))
+                .thenReturn(Optional.empty());
+        when(reviewLogRepository.countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("READING"), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(cardProgressRepository.save(any(CardProgress.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DueCardResponse response = srsService.reviewCard(readingReq);
+        assertThat(response.getCardType()).isEqualTo("READING");
+        verify(reviewLogRepository).countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("READING"), any(LocalDateTime.class));
+        verify(reviewLogRepository, never()).countNewItemsIntroducedToday(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("getNewCardCandidates(lessonId, cardType, limit) checks daily quota strictly per skill cardType")
+    void testGetNewCardCandidates_isolatesQuotaByCardType() {
+        when(userProfileRepository.findByAccountEmailOrPhone("learner@test.com")).thenReturn(Optional.of(testUserProfile));
+        when(userSrsSettingRepository.findByUser(testUserProfile)).thenReturn(Optional.empty());
+        when(reviewLogRepository.countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("READING"), any(LocalDateTime.class)))
+                .thenReturn(2L);
+
+        Vocabulary vocab = new Vocabulary("听", "tīng", "ting", "Thính", "Nghe");
+        vocab.setVocabId(108L);
+        com.elearning.entity.Lesson lesson = new com.elearning.entity.Lesson();
+        lesson.setLessonId(10L);
+        lesson.setStatus("Approved");
+        when(lessonRepository.findById(10L)).thenReturn(Optional.of(lesson));
+        com.elearning.entity.LessonVocabulary lv = new com.elearning.entity.LessonVocabulary(lesson, vocab, 1);
+        when(lessonVocabularyRepository.findNewCardCandidatesBySkill(eq(10L), eq(testUserProfile), eq("READING"), any(Pageable.class)))
+                .thenReturn(List.of(lv));
+
+        List<DueCardResponse> candidates = srsService.getNewCardCandidates(10L, "READING", 10);
+        assertThat(candidates).hasSize(1);
+        assertThat(candidates.get(0).getCardType()).isEqualTo("READING");
+        verify(reviewLogRepository).countNewItemsIntroducedTodayByCardType(eq(testUserProfile), eq("VOCABULARY"), eq("READING"), any(LocalDateTime.class));
+        verify(reviewLogRepository, never()).countNewItemsIntroducedToday(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("getCurriculumProgress(cardType) filters learned counts strictly by cardType")
+    void testGetCurriculumProgress_byCardType() {
+        when(userProfileRepository.findByAccountEmailOrPhone("learner@test.com")).thenReturn(Optional.of(testUserProfile));
+        when(cardProgressRepository.countLearnedVocabulariesByLessonForUserAndCardType(testUserProfile, "READING"))
+                .thenReturn(List.<Object[]>of(new Object[]{1L, 3L}));
+        when(cardProgressRepository.findLearnedRadicalIdsForUserAndCardType(testUserProfile, "READING"))
+                .thenReturn(List.of(5L));
+        when(cardProgressRepository.findLearnedVocabIdsForUserAndCardType(testUserProfile, "READING"))
+                .thenReturn(List.of(101L, 102L, 103L));
+
+        com.elearning.dto.response.CurriculumProgressResponse res = srsService.getCurriculumProgress("READING");
+        assertThat(res.getTotalLearnedVocabularies()).isEqualTo(3);
+        assertThat(res.getTotalLearnedRadicals()).isEqualTo(1);
+        assertThat(res.getLessonProgress()).containsEntry(1L, 3);
+        verify(cardProgressRepository).countLearnedVocabulariesByLessonForUserAndCardType(testUserProfile, "READING");
+        verify(cardProgressRepository, never()).countLearnedVocabulariesByLessonForUser(any());
     }
 }

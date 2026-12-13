@@ -170,7 +170,12 @@ public class ReadingAssessmentServiceImpl implements ReadingAssessmentService {
         }
 
         String contentType = audio.getContentType();
-        if (contentType != null && !contentType.toLowerCase().startsWith("audio/") && !contentType.toLowerCase().contains("octet-stream")) {
+        String lowerContentType = contentType != null ? contentType.toLowerCase() : null;
+        if (lowerContentType != null
+                && !lowerContentType.startsWith("audio/")
+                && !lowerContentType.startsWith("video/mp4")
+                && !lowerContentType.startsWith("video/webm")
+                && !lowerContentType.contains("octet-stream")) {
             throw new BusinessException(ErrorCode.FILE_TYPE_INVALID, "Định dạng tệp không phải âm thanh hợp lệ (ContentType: " + contentType + ")");
         }
 

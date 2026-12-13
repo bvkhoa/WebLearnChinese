@@ -4,6 +4,7 @@ import os
 from typing import Optional
 import numpy as np
 from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException, Depends
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -59,62 +60,7 @@ def health_check():
         "version": "1.0.0"
     }
 
-@app.post("/evaluate-reading", dependencies=[Depends(verify_internal_token)])
-@app.post("/v1/assess", dependencies=[Depends(verify_internal_token)])
-async def evaluate_reading(
-    audio: UploadFile = File(...),
-    targetText: Optional[str] = Form(None),
-    target_hanzi: Optional[str] = Form(None),
-    expectedPinyin: Optional[str] = Form(None),
-    target_pinyin: Optional[str] = Form(None),
-    targetMeaning: Optional[str] = Form(None),
-    target_meaning: Optional[str] = Form(None),
-):
-    text = (targetText or target_hanzi or "").strip()
-    pinyin_str = (expectedPinyin or target_pinyin or "").strip()
-    
-    if not text:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "status": "error",
-                "overallScore": None,
-                "summaryVi": "Mục tiêu chữ Hán không được để trống.",
-                "retryAdvice": "Vui lòng chọn từ vựng hợp lệ."
-            }
-        )
-
-    try:
-        audio_bytes = await audio.read()
-    except Exception as e:
-        logger.error(f"Failed to read uploaded audio bytes: {e}")
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "error",
-                "targetText": text,
-                "targetPinyin": pinyin_str,
-                "overallScore": None,
-                "summaryVi": "Không thể đọc dữ liệu âm thanh tải lên.",
-                "retryAdvice": "Vui lòng thử ghi âm lại."
-            }
-        )
-
-    if not audio_bytes or len(audio_bytes) < 100:
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "not_scorable",
-                "targetText": text,
-                "targetPinyin": pinyin_str,
-                "overallScore": None,
-                "confidence": "LOW",
-                "summaryVi": "Bản ghi âm quá ngắn hoặc không có dữ liệu âm thanh.",
-                "retryAdvice": "Vui lòng bấm micro và đọc to rõ ràng.",
-                "limitations": "Bản ghi âm dưới 100 bytes."
-            }
-        )
-
+def _evaluate_reading_sync(audio_bytes: bytes, text: str, pinyin_str: str) -> JSONResponse:
     # 1. Decode audio
     try:
         pcm, sr = decode_audio_to_mono_16k(audio_bytes)
@@ -182,7 +128,7 @@ async def evaluate_reading(
         is_half_third = (syl.get("sandhi_note", "").find("bàn shàng") != -1)
         prev_tone = syllables[i - 1]["target_tone"] if i > 0 else None
         res = score_syllable(contour, syl["target_tone"], is_half_third, prev_tone=prev_tone)
-        
+
         syl_data = {
             **syl,
             "detected_tone": res["detected_tone"],
@@ -193,7 +139,7 @@ async def evaluate_reading(
         }
         evaluated_syllables.append(syl_data)
 
-    # 6. Assemble assessment report (Hybrid Azure Neural AI + Local Chao 5-Scale Fallback)
+    # 6. Assemble assessment report (Hybrid Cloud AI or Local Chao 5-Scale when Cloud disabled)
     hybrid_report = assess_with_azure_hybrid(
         pcm=pcm,
         sr=sr,
@@ -207,3 +153,62 @@ async def evaluate_reading(
 
     report = generate_assessment_report(text, pinyin_str, evaluated_syllables, quality)
     return JSONResponse(status_code=200, content=report)
+
+
+@app.post("/evaluate-reading", dependencies=[Depends(verify_internal_token)])
+@app.post("/v1/assess", dependencies=[Depends(verify_internal_token)])
+async def evaluate_reading(
+    audio: UploadFile = File(...),
+    targetText: Optional[str] = Form(None),
+    target_hanzi: Optional[str] = Form(None),
+    expectedPinyin: Optional[str] = Form(None),
+    target_pinyin: Optional[str] = Form(None),
+    targetMeaning: Optional[str] = Form(None),
+    target_meaning: Optional[str] = Form(None),
+):
+    text = (targetText or target_hanzi or "").strip()
+    pinyin_str = (expectedPinyin or target_pinyin or "").strip()
+
+    if not text:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "overallScore": None,
+                "summaryVi": "Mục tiêu chữ Hán không được để trống.",
+                "retryAdvice": "Vui lòng chọn từ vựng hợp lệ."
+            }
+        )
+
+    try:
+        audio_bytes = await audio.read()
+    except Exception as e:
+        logger.error(f"Failed to read uploaded audio bytes: {e}")
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "error",
+                "targetText": text,
+                "targetPinyin": pinyin_str,
+                "overallScore": None,
+                "summaryVi": "Không thể đọc dữ liệu âm thanh tải lên.",
+                "retryAdvice": "Vui lòng thử ghi âm lại."
+            }
+        )
+
+    if not audio_bytes or len(audio_bytes) < 100:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "not_scorable",
+                "targetText": text,
+                "targetPinyin": pinyin_str,
+                "overallScore": None,
+                "confidence": "LOW",
+                "summaryVi": "Bản ghi âm quá ngắn hoặc không có dữ liệu âm thanh.",
+                "retryAdvice": "Vui lòng bấm micro và đọc to rõ ràng.",
+                "limitations": "Bản ghi âm dưới 100 bytes."
+            }
+        )
+
+    return await run_in_threadpool(_evaluate_reading_sync, audio_bytes, text, pinyin_str)

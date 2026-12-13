@@ -152,5 +152,26 @@ public interface CardProgressRepository extends JpaRepository<CardProgress, Long
      */
     @Query("SELECT DISTINCT cp.itemId FROM CardProgress cp WHERE cp.user = :user AND cp.itemType = 'VOCABULARY'")
     List<Long> findLearnedVocabIdsForUser(@Param("user") UserProfile user);
+
+    @Query("SELECT lv.lesson.lessonId, COUNT(DISTINCT cp.itemId) " +
+           "FROM LessonVocabulary lv " +
+           "JOIN CardProgress cp ON cp.itemId = lv.vocabulary.vocabId " +
+           "  AND cp.itemType = 'VOCABULARY' " +
+           "  AND cp.user = :user " +
+           "  AND cp.cardType = :cardType " +
+           "GROUP BY lv.lesson.lessonId")
+    List<Object[]> countLearnedVocabulariesByLessonForUserAndCardType(
+            @Param("user") UserProfile user,
+            @Param("cardType") String cardType);
+
+    @Query("SELECT DISTINCT cp.itemId FROM CardProgress cp WHERE cp.user = :user AND cp.itemType = 'RADICAL' AND cp.cardType = :cardType")
+    List<Long> findLearnedRadicalIdsForUserAndCardType(
+            @Param("user") UserProfile user,
+            @Param("cardType") String cardType);
+
+    @Query("SELECT DISTINCT cp.itemId FROM CardProgress cp WHERE cp.user = :user AND cp.itemType = 'VOCABULARY' AND cp.cardType = :cardType")
+    List<Long> findLearnedVocabIdsForUserAndCardType(
+            @Param("user") UserProfile user,
+            @Param("cardType") String cardType);
 }
 

@@ -151,7 +151,22 @@ public class LocalSpeechServiceClient {
 
                 MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
 
-                String filename = "reading." + (mimeType != null && mimeType.contains("wav") ? "wav" : "webm");
+                String lowerMime = mimeType != null ? mimeType.toLowerCase() : "";
+                String ext = "webm";
+                if (lowerMime.contains("wav")) {
+                    ext = "wav";
+                } else if (lowerMime.contains("mp4") || lowerMime.contains("m4a")) {
+                    ext = "mp4";
+                } else if (lowerMime.contains("ogg")) {
+                    ext = "ogg";
+                } else if (lowerMime.contains("mpeg") || lowerMime.contains("mp3")) {
+                    ext = "mp3";
+                } else if (lowerMime.contains("aac")) {
+                    ext = "aac";
+                } else if (lowerMime.contains("flac")) {
+                    ext = "flac";
+                }
+                String filename = "reading." + ext;
                 ByteArrayResource audioResource = new ByteArrayResource(audioBytes) {
                     @Override
                     public String getFilename() {

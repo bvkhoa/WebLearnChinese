@@ -759,4 +759,190 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
       assert.strictEqual(queueInited, true);
     });
   });
+
+  describe('8. Remediated Reading Media, Privacy, Quota Isolation & Stale Response Guards', () => {
+    test('cleanUpReadingMedia detaches ondataavailable/onstop before stop() and bumps readingSessionToken', () => {
+      const controller = new SrsReviewController();
+      const initialToken = controller.readingSessionToken || 0;
+      let stopCalled = false;
+      const recorder = {
+        state: 'recording',
+        ondataavailable: () => {},
+        onstop: () => { throw new Error('onstop must be detached before stop()'); },
+        stop: () => { stopCalled = true; }
+      };
+      controller.readingRecorder = recorder;
+      controller.cleanUpReadingMedia();
+
+      assert.strictEqual(stopCalled, true);
+      assert.strictEqual(recorder.ondataavailable, null);
+      assert.strictEqual(recorder.onstop, null);
+      assert.ok(controller.readingSessionToken > initialToken);
+    });
+
+    test('nextReadingItem defaults missing currentReadingScore to 0 (Requeue 1), never 70', async () => {
+      const controller = new SrsReviewController();
+      controller.activeMode = 'reading';
+      controller.hasCompletedReadingForCurrentCard = true;
+      controller.currentReadingScore = null;
+      let submittedRating = null;
+      controller.submitRating = async (rating) => { submittedRating = rating; };
+
+      await controller.nextReadingItem();
+      assert.strictEqual(submittedRating, 1);
+    });
+
+    test('renderReadingRoomCard removes d-none on readingPrivacyNotice without forcing style.display=none', async () => {
+      const controller = new SrsReviewController();
+      const noticeEl = makeEl('div');
+      noticeEl.style = {};
+      controller.dom = {
+        readingRoomBadge: makeEl('div'),
+        readingCardTypeBadge: makeEl('div'),
+        readingPrivacyNotice: noticeEl,
+        readingPromptHanzi: makeEl('div'),
+        readingPromptPinyin: makeEl('div'),
+        readingPromptHanViet: makeEl('div'),
+        readingPromptMeaning: makeEl('div'),
+        readingPinyinMeaningBox: makeEl('div'),
+        btnReadingTogglePinyin: makeEl('button')
+      };
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('srs_reading_privacy_dismissed');
+      }
+
+      await controller.renderReadingRoomCard({ itemType: 'VOCABULARY', hanzi: '好', pinyin: 'hǎo', meaningVi: 'Tốt' });
+      assert.strictEqual(noticeEl.classList.contains('d-none'), false);
+      assert.notStrictEqual(noticeEl.style.display, 'none');
+    });
+
+    test('stopReadingRecording stops VAD and closes AudioContext while keeping readingPeakRms intact for VAD check', () => {
+      const controller = new SrsReviewController();
+      let ctxClosed = false;
+      controller.readingVadInterval = setInterval(() => {}, 1000);
+      controller.readingAudioContext = { state: 'running', close: () => { ctxClosed = true; } };
+      controller.readingPeakRms = 0.08;
+      controller.readingSpeechFrames = 6;
+      controller.readingRecorder = { state: 'inactive' };
+
+      controller.stopReadingRecording();
+      assert.strictEqual(ctxClosed, true);
+      assert.strictEqual(controller.readingVadInterval, null);
+      assert.strictEqual(controller.readingPeakRms, 0.08);
+      assert.strictEqual(controller.readingSpeechFrames, 6);
+    });
+
+    test('startReadingRecording marks readingVadSuspended=true when AudioContext is unavailable so handleRecordingFinished does not reject valid speech', async () => {
+      const controller = new SrsReviewController();
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingRecordDuration: makeEl('span'),
+        readingErrorTitle: makeEl('div'),
+        readingErrorMessage: makeEl('div'),
+        readingErrorAdvice: makeEl('div'),
+        btnReadingTryAgain: makeEl('button'),
+        btnReadingSkipOnError: makeEl('button'),
+        btnReadingNext: makeEl('button'),
+        readingPinyinMeaningBox: makeEl('div')
+      };
+      controller.sessionQueue = [{ card: { itemType: 'VOCABULARY', itemId: 1, hanzi: '好', pinyin: 'hǎo' } }];
+      controller.currentIndex = 0;
+
+      const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      const origWin = globalThis.window;
+      const origMR = globalThis.MediaRecorder;
+      const mockStream = { getTracks: () => [{ stop: () => {} }] };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { mediaDevices: { getUserMedia: async () => mockStream } }
+      });
+      globalThis.window = { AudioContext: undefined, webkitAudioContext: undefined };
+      globalThis.MediaRecorder = class {
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; }
+      };
+      globalThis.MediaRecorder.isTypeSupported = () => false;
+
+      let assessedCalled = false;
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async () => {
+        assessedCalled = true;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ code: 'SUCCESS', data: { status: 'assessed', overallScore: 88, confidence: 'HIGH', summaryVi: 'OK' } })
+        };
+      };
+
+      try {
+        await controller.startReadingRecording();
+        assert.strictEqual(controller.readingVadSuspended, true);
+        controller.stopReadingRecording();
+        const realBlob = new Blob([new Uint8Array(2048)], { type: 'audio/webm' });
+        await controller.handleRecordingFinished(realBlob);
+        assert.strictEqual(assessedCalled, true, 'Must not falsely reject recording when AudioContext is unavailable');
+      } finally {
+        controller.cleanUpReadingMedia();
+        globalThis.fetch = origFetch;
+        globalThis.window = origWin;
+        globalThis.MediaRecorder = origMR;
+        if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      }
+    });
+
+    test('switchMode cleans up reading media when leaving reading mode and rehydrates target skill progress', async () => {
+      const controller = new SrsReviewController();
+      controller.activeMode = 'reading';
+      controller.syncToolbarUi = () => {};
+      controller.renderCatalog = () => {};
+      controller.fetchDueCounts = async () => {};
+      let cleaned = false;
+      const origClean = controller.cleanUpReadingMedia.bind(controller);
+      controller.cleanUpReadingMedia = () => { cleaned = true; origClean(); };
+
+      await controller.switchMode('flashcard');
+      assert.strictEqual(cleaned, true, 'Leaving reading mode must clean up reading media');
+      assert.strictEqual(controller.activeMode, 'flashcard');
+    });
+
+    test('showReadingError and resetReadingAttemptToReady keep btnReadingTogglePinyin synchronized with readingPinyinMeaningBox', () => {
+      const controller = new SrsReviewController();
+      const box = makeEl('div');
+      box.classList.add('d-none');
+      const toggleBtn = makeEl('button');
+      const nextBtn = makeEl('button');
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingErrorTitle: makeEl('div'),
+        readingErrorMessage: makeEl('div'),
+        readingErrorAdvice: makeEl('div'),
+        btnReadingTryAgain: makeEl('button'),
+        btnReadingSkipOnError: makeEl('button'),
+        btnReadingNext: nextBtn,
+        readingPinyinMeaningBox: box,
+        btnReadingTogglePinyin: toggleBtn
+      };
+
+      controller.showReadingError('Lỗi', 'Không phát hiện thấy tiếng nói', 'Đọc to hơn');
+      assert.strictEqual(box.classList.contains('d-none'), false, 'Error state reveals pinyin box');
+      assert.ok(toggleBtn.textContent.includes('Ẩn phiên âm'), 'Toggle button label must reflect visible pinyin box in State E');
+      assert.strictEqual(toggleBtn.getAttribute('aria-expanded'), 'true');
+
+      controller.resetReadingAttemptToReady();
+      assert.strictEqual(box.classList.contains('d-none'), true, 'Retry back to State A hides pinyin box');
+      assert.ok(toggleBtn.textContent.includes('Xem trước phiên âm'), 'Toggle button label must reset to preview in State A');
+      assert.strictEqual(toggleBtn.getAttribute('aria-expanded'), 'false');
+      assert.strictEqual(nextBtn.classList.contains('writing-next-hidden'), true);
+    });
+  });
 });

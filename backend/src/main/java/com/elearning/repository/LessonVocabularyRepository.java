@@ -133,6 +133,25 @@ public interface LessonVocabularyRepository extends JpaRepository<LessonVocabula
             @Param("user") UserProfile user);
 
     /**
+     * Counts candidate vocabulary items for a given lesson and skill cardType
+     * that have not yet been studied (no existing CardProgress for that cardType).
+     */
+    @Query("SELECT COUNT(lv) FROM LessonVocabulary lv " +
+           "WHERE lv.lesson.lessonId = :lessonId " +
+           "  AND lv.lesson.status = 'Approved' " +
+           "  AND NOT EXISTS (" +
+           "      SELECT 1 FROM CardProgress cp " +
+           "      WHERE cp.user = :user " +
+           "        AND cp.itemType = 'VOCABULARY' " +
+           "        AND cp.itemId = lv.vocabulary.vocabId " +
+           "        AND cp.cardType = :cardType" +
+           "  )")
+    long countNewCardCandidatesBySkill(
+            @Param("lessonId") Long lessonId,
+            @Param("user") UserProfile user,
+            @Param("cardType") String cardType);
+
+    /**
      * Counts vocabulary items grouped by lesson ID for a given collection of lesson IDs.
      * Prevents N+1 queries when fetching summaries for multiple lessons (BE-PERF-002).
      *

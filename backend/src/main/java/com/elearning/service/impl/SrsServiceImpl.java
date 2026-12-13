@@ -350,13 +350,17 @@ public class SrsServiceImpl implements SrsService {
             return Collections.emptyList();
         }
 
-        // 3. Count unique new items introduced today (R1-DEC-04)
+        // 3. Count unique new items introduced today (R1-DEC-04) — isolated per skill cardType when specified
+        String targetSkill = normalizeOptionalSkillCardType(cardType);
         LocalDateTime startOfDay = LocalDate.now(businessClock).atStartOfDay();
-        long newCardsIntroducedToday = reviewLogRepository.countNewItemsIntroducedToday(user, "VOCABULARY", startOfDay);
+        long newCardsIntroducedToday = targetSkill != null
+                ? reviewLogRepository.countNewItemsIntroducedTodayByCardType(user, "VOCABULARY", targetSkill, startOfDay)
+                : reviewLogRepository.countNewItemsIntroducedToday(user, "VOCABULARY", startOfDay);
         int remainingNewQuota = (int) Math.max(0, newCardsLimit - newCardsIntroducedToday);
 
         if (remainingNewQuota == 0) {
-            log.info("Learner user_id={} has reached daily new-card limit ({}/{})", user.getUserId(), newCardsIntroducedToday, newCardsLimit);
+            log.info("Learner user_id={} has reached daily new-card limit ({}/{}) for skill={}",
+                    user.getUserId(), newCardsIntroducedToday, newCardsLimit, targetSkill != null ? targetSkill : "ALL");
             return Collections.emptyList();
         }
 
@@ -370,7 +374,6 @@ public class SrsServiceImpl implements SrsService {
         }
 
         List<LessonVocabulary> candidateList;
-        String targetSkill = (cardType != null && !cardType.trim().isEmpty()) ? cardType.trim().toUpperCase() : null;
         if (targetSkill != null) {
             candidateList = lessonVocabularyRepository.findNewCardCandidatesBySkill(lessonId, user, targetSkill, pageable);
         } else {
@@ -588,9 +591,13 @@ public class SrsServiceImpl implements SrsService {
             }
 
             int newCardsLimit = setting != null ? setting.getNewCardsPerDay() : 20;
-            long newCardsIntroducedToday = countNewCardsIntroducedTodayWithLock(user, "VOCABULARY", startOfDay);
+            boolean hasExplicitCardType = rawCardType != null && !rawCardType.trim().isEmpty();
+            long newCardsIntroducedToday = hasExplicitCardType
+                    ? countNewCardsIntroducedTodayWithLock(user, "VOCABULARY", cardTypeUpper, startOfDay)
+                    : countNewCardsIntroducedTodayWithLock(user, "VOCABULARY", startOfDay);
             if (newCardsIntroducedToday >= newCardsLimit) {
-                log.warn("Learner user_id={} has reached daily new-card limit ({}/{})", user.getUserId(), newCardsIntroducedToday, newCardsLimit);
+                log.warn("Learner user_id={} has reached daily new-card limit ({}/{}) for cardType={}",
+                        user.getUserId(), newCardsIntroducedToday, newCardsLimit, cardTypeUpper);
                 throw new BusinessException(ErrorCode.CONFLICT, "Bạn đã đạt giới hạn học từ mới tối đa trong ngày (" + newCardsLimit + " từ)");
             }
         }
@@ -696,6 +703,13 @@ public class SrsServiceImpl implements SrsService {
     @Override
     @Transactional(readOnly = true)
     public StudyStatsResponse getStudyStats() {
+        return getStudyStats(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public StudyStatsResponse getStudyStats(String cardType) {
+        String targetSkill = normalizeOptionalSkillCardType(cardType);
         UserProfile user = resolveCurrentUserProfile();
 
         UserSrsSetting setting = userSrsSettingRepository.findByUser(user).orElse(null);
@@ -711,7 +725,9 @@ public class SrsServiceImpl implements SrsService {
 
         LocalDateTime startOfDay = LocalDate.now(businessClock).atStartOfDay();
         long reviewsToday = reviewLogRepository.countByUserAndReviewedAtGreaterThanEqual(user, startOfDay);
-        long newCardsToday = reviewLogRepository.countNewItemsIntroducedToday(user, "VOCABULARY", startOfDay);
+        long newCardsToday = targetSkill != null
+                ? reviewLogRepository.countNewItemsIntroducedTodayByCardType(user, "VOCABULARY", targetSkill, startOfDay)
+                : reviewLogRepository.countNewItemsIntroducedToday(user, "VOCABULARY", startOfDay);
 
         return new StudyStatsResponse(cardsDue, cardsDueListening, cardsDueWriting, cardsDueReading, cardsDueFlashcard, reviewsToday, newLimit, maxReviewLimit, newCardsToday);
     }
@@ -719,9 +735,16 @@ public class SrsServiceImpl implements SrsService {
     @Override
     @Transactional(readOnly = true)
     public LessonSrsStatsResponse getLessonSrsStats(Long lessonId) {
+        return getLessonSrsStats(lessonId, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public LessonSrsStatsResponse getLessonSrsStats(Long lessonId, String cardType) {
         if (lessonId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "ID bài học không được để trống");
         }
+        String targetSkill = normalizeOptionalSkillCardType(cardType);
         UserProfile user = resolveCurrentUserProfile();
 
         // 1. Validate lesson existence and access permission
@@ -742,12 +765,18 @@ public class SrsServiceImpl implements SrsService {
         int totalVocab = lessonVocabularyRepository != null
                 ? (int) lessonVocabularyRepository.countByLesson_LessonId(lessonId)
                 : 0;
-        long newWordsCount = lessonVocabularyRepository != null
-                ? lessonVocabularyRepository.countNewCardCandidates(lessonId, user)
-                : 0L;
-        long dueCount = cardProgressRepository != null
-                ? cardProgressRepository.countDueCardsByLesson(user, lessonId, now)
-                : 0L;
+        long newWordsCount = 0L;
+        if (lessonVocabularyRepository != null) {
+            newWordsCount = targetSkill != null
+                    ? lessonVocabularyRepository.countNewCardCandidatesBySkill(lessonId, user, targetSkill)
+                    : lessonVocabularyRepository.countNewCardCandidates(lessonId, user);
+        }
+        long dueCount = 0L;
+        if (cardProgressRepository != null) {
+            dueCount = targetSkill != null
+                    ? cardProgressRepository.countDueCardsByLessonAndCardType(user, lessonId, targetSkill, now)
+                    : cardProgressRepository.countDueCardsByLesson(user, lessonId, now);
+        }
         long dueListening = cardProgressRepository != null
                 ? cardProgressRepository.countDueCardsByLessonAndCardType(user, lessonId, "LISTENING", now)
                 : 0L;
@@ -767,11 +796,23 @@ public class SrsServiceImpl implements SrsService {
     @Override
     @Transactional(readOnly = true)
     public CurriculumProgressResponse getCurriculumProgress() {
+        return getCurriculumProgress(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public CurriculumProgressResponse getCurriculumProgress(String cardType) {
+        String targetSkill = normalizeOptionalSkillCardType(cardType);
         UserProfile user = resolveCurrentUserProfile();
 
-        List<Object[]> lessonCounts = cardProgressRepository != null
-                ? cardProgressRepository.countLearnedVocabulariesByLessonForUser(user)
-                : Collections.emptyList();
+        List<Object[]> lessonCounts;
+        if (cardProgressRepository == null) {
+            lessonCounts = Collections.emptyList();
+        } else if (targetSkill != null) {
+            lessonCounts = cardProgressRepository.countLearnedVocabulariesByLessonForUserAndCardType(user, targetSkill);
+        } else {
+            lessonCounts = cardProgressRepository.countLearnedVocabulariesByLessonForUser(user);
+        }
         Map<Long, Integer> lessonProgress = new HashMap<>();
         for (Object[] row : lessonCounts) {
             Long lessonId = ((Number) row[0]).longValue();
@@ -779,12 +820,18 @@ public class SrsServiceImpl implements SrsService {
             lessonProgress.put(lessonId, count);
         }
 
-        List<Long> learnedRadicalIds = cardProgressRepository != null
-                ? cardProgressRepository.findLearnedRadicalIdsForUser(user)
-                : Collections.emptyList();
-        List<Long> learnedVocabIds = cardProgressRepository != null
-                ? cardProgressRepository.findLearnedVocabIdsForUser(user)
-                : Collections.emptyList();
+        List<Long> learnedRadicalIds;
+        List<Long> learnedVocabIds;
+        if (cardProgressRepository == null) {
+            learnedRadicalIds = Collections.emptyList();
+            learnedVocabIds = Collections.emptyList();
+        } else if (targetSkill != null) {
+            learnedRadicalIds = cardProgressRepository.findLearnedRadicalIdsForUserAndCardType(user, targetSkill);
+            learnedVocabIds = cardProgressRepository.findLearnedVocabIdsForUserAndCardType(user, targetSkill);
+        } else {
+            learnedRadicalIds = cardProgressRepository.findLearnedRadicalIdsForUser(user);
+            learnedVocabIds = cardProgressRepository.findLearnedVocabIdsForUser(user);
+        }
 
         Map<String, Integer> chapterProgress = new HashMap<>();
         Set<Long> radSet = new HashSet<>(learnedRadicalIds);
@@ -1194,8 +1241,23 @@ public class SrsServiceImpl implements SrsService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "Không tìm thấy thông tin người dùng cho tài khoản: " + emailOrPhone));
     }
 
+    private String normalizeOptionalSkillCardType(String cardType) {
+        if (cardType == null || cardType.trim().isEmpty()) {
+            return null;
+        }
+        String upper = cardType.trim().toUpperCase(Locale.ROOT);
+        if (!"FLASHCARD".equals(upper) && !"LISTENING".equals(upper) && !"WRITING".equals(upper) && !"READING".equals(upper)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Loại thẻ (cardType) phải là FLASHCARD, LISTENING, WRITING hoặc READING");
+        }
+        return upper;
+    }
+
     private long countNewCardsIntroducedTodayWithLock(UserProfile user, String itemType, LocalDateTime startOfDay) {
         return reviewLogRepository.countNewItemsIntroducedToday(user, itemType, startOfDay);
+    }
+
+    private long countNewCardsIntroducedTodayWithLock(UserProfile user, String itemType, String cardType, LocalDateTime startOfDay) {
+        return reviewLogRepository.countNewItemsIntroducedTodayByCardType(user, itemType, cardType, startOfDay);
     }
 
     public boolean isTestModeEnabled() {
