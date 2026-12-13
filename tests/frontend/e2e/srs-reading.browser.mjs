@@ -527,4 +527,55 @@ describe('Browser E2E: SRS Reading Room & AI Assessment', () => {
       await context.close();
     }
   });
+
+  test('SR-10: Real recording flow with fake mic captures audio, updates live meter, submits FormData, and scores', async () => {
+    const { chromium } = await import('playwright-core');
+    const pathMod = await import('node:path');
+    const fsMod = await import('node:fs');
+    const wavPath = pathMod.resolve('frontend/assets/audio/fixtures/diagnostic-tone.wav');
+    const fakeArgs = [
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      `--use-file-for-fake-audio-capture=${wavPath}`
+    ];
+    const edgeCandidates = [
+      process.env.CHROME_BIN,
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+    ].filter(p => p && fsMod.existsSync(p));
+    const recBrowser = await chromium.launch({
+      headless: true,
+      ...(edgeCandidates[0] ? { executablePath: edgeCandidates[0] } : {}),
+      args: fakeArgs
+    });
+    const recContext = await recBrowser.newContext({ permissions: ['microphone'] });
+    const recPage = await recContext.newPage();
+    try {
+      const { assessRequests } = await setupReadingMockBackend(recPage);
+      await recPage.goto(`${baseUrl}/srs-review.html?mode=reading&group=radicals50&action=continue`, {
+        waitUntil: 'domcontentloaded'
+      });
+      await recPage.locator('#srsActiveSession').waitFor({ state: 'visible', timeout: 8000 });
+
+      await recPage.click('#btnReadingStartRecord');
+      await recPage.locator('#readingStateRecording').waitFor({ state: 'visible', timeout: 5000 });
+      await recPage.waitForTimeout(900);
+
+      const peakRms = await recPage.evaluate(() => window.srsReviewController?.readingPeakRms || 0);
+      assert.ok(peakRms > 0.01, `Expected live VAD peakRms > 0.01 from fake audio capture, got ${peakRms}`);
+
+      await recPage.click('#btnReadingStopRecord');
+      await recPage.locator('#readingStateResult').waitFor({ state: 'visible', timeout: 8000 });
+
+      assert.strictEqual(assessRequests.length, 1, 'Must POST captured audio Blob to /api/v1/srs/reading/assess');
+      const scoreText = await recPage.$eval('#readingOverallScoreBadge', el => el.textContent.trim());
+      assert.strictEqual(scoreText, '92 / 100');
+    } finally {
+      await recContext.close();
+      await recBrowser.close();
+    }
+  });
 });

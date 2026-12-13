@@ -965,5 +965,162 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
       assert.strictEqual(toggleBtn.getAttribute('aria-expanded'), 'false');
       assert.strictEqual(nextBtn.classList.contains('writing-next-hidden'), true);
     });
+
+    test('handleRecordingFinished reports explicit OS/hardware muted mic error even for small Opus DTX blobs (<500B)', async () => {
+      const controller = new SrsReviewController();
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingErrorTitle: makeEl('div'),
+        readingErrorMessage: makeEl('div'),
+        readingErrorAdvice: makeEl('div'),
+        btnReadingPlayErrorAudio: makeEl('button'),
+        btnReadingTryAgain: makeEl('button'),
+        btnReadingSkipOnError: makeEl('button'),
+        btnReadingNext: makeEl('button'),
+        readingPinyinMeaningBox: makeEl('div')
+      };
+      controller.readingTrackMuted = true;
+      controller.readingActiveMicLabel = 'Microphone Array (Realtek(R) Audio)';
+      controller.readingPeakRms = 0;
+      controller.readingSpeechFrames = 0;
+
+      const tinyMutedBlob = { size: 347, type: 'audio/webm;codecs=opus' };
+      await controller.handleRecordingFinished(tinyMutedBlob);
+
+      assert.strictEqual(controller.dom.readingStateError.classList.contains('d-none'), false);
+      assert.strictEqual(controller.dom.readingErrorTitle.textContent, 'Micro đang bị tắt tiếng (Muted)');
+      assert.ok(controller.dom.readingErrorMessage.textContent.includes('Microphone Array (Realtek(R) Audio)'));
+      assert.ok(controller.dom.readingErrorAdvice.textContent.includes('Fn+F4'));
+    });
+
+    test('startReadingRecording detects muted audio track immediately and defers track stop until recorder.onstop', async () => {
+      const controller = new SrsReviewController();
+      const hintEl = makeEl('div');
+      const meterBar = makeEl('div');
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingRecordDuration: makeEl('span'),
+        readingLiveMeterBar: meterBar,
+        readingLiveMeterHint: hintEl,
+        readingErrorTitle: makeEl('div'),
+        readingErrorMessage: makeEl('div'),
+        readingErrorAdvice: makeEl('div'),
+        btnReadingTryAgain: makeEl('button'),
+        btnReadingSkipOnError: makeEl('button'),
+        btnReadingNext: makeEl('button'),
+        readingPinyinMeaningBox: makeEl('div')
+      };
+
+      const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      const origWin = globalThis.window;
+      const origMR = globalThis.MediaRecorder;
+
+      let trackStopped = false;
+      const mockTrack = {
+        label: 'Microphone Array (Realtek(R) Audio)',
+        muted: true,
+        stop: () => { trackStopped = true; },
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      };
+      const mockStream = {
+        getTracks: () => [mockTrack],
+        getAudioTracks: () => [mockTrack]
+      };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { mediaDevices: { getUserMedia: async () => mockStream } }
+      });
+      globalThis.window = { AudioContext: undefined, webkitAudioContext: undefined };
+
+      let capturedRecorder = null;
+      globalThis.MediaRecorder = class {
+        constructor() {
+          this.state = 'inactive';
+          this.mimeType = 'audio/webm;codecs=opus';
+          capturedRecorder = this;
+        }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; }
+      };
+      globalThis.MediaRecorder.isTypeSupported = () => true;
+
+      try {
+        await controller.startReadingRecording();
+        assert.strictEqual(controller.readingTrackMuted, true);
+        assert.ok(hintEl.textContent.includes('Muted'), 'Live hint must immediately warn about muted mic');
+        assert.strictEqual(hintEl.classList.contains('text-danger'), true);
+
+        // Stopping recorder must NOT immediately kill stream tracks before onstop flushes final chunk
+        controller.stopReadingRecording();
+        assert.strictEqual(trackStopped, false, 'Tracks should wait for recorder.onstop to flush final audio chunk');
+
+        // Once onstop fires, tracks must be stopped immediately
+        capturedRecorder.onstop();
+        assert.strictEqual(trackStopped, true, 'Tracks must be stopped inside recorder.onstop');
+      } finally {
+        controller.cleanUpReadingMedia();
+        globalThis.window = origWin;
+        globalThis.MediaRecorder = origMR;
+        if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      }
+    });
+
+    test('startReadingRecording does not hang when AudioContext.resume() never resolves', async () => {
+      const controller = new SrsReviewController();
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingRecordDuration: makeEl('span')
+      };
+
+      const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      const origWin = globalThis.window;
+      const origMR = globalThis.MediaRecorder;
+      const mockStream = { getTracks: () => [{ stop: () => {} }] };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { mediaDevices: { getUserMedia: async () => mockStream } }
+      });
+      globalThis.window = {
+        AudioContext: class {
+          constructor() { this.state = 'suspended'; this.destination = {}; }
+          resume() { return new Promise(() => {}); } // Never resolves
+          createMediaStreamSource() { return { connect: () => {} }; }
+          createAnalyser() { return { fftSize: 512, connect: () => {}, getFloatTimeDomainData: () => {} }; }
+          createGain() { return { gain: { value: 1 }, connect: () => {}, disconnect: () => {} }; }
+          close() { this.state = 'closed'; }
+        }
+      };
+      globalThis.MediaRecorder = class {
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; }
+      };
+      globalThis.MediaRecorder.isTypeSupported = () => false;
+
+      try {
+        await controller.startReadingRecording();
+        assert.strictEqual(controller.isStartingReadingRecording, false);
+        assert.strictEqual(controller.readingRecorder.state, 'recording');
+        assert.strictEqual(controller.readingVadSuspended, true);
+      } finally {
+        controller.cleanUpReadingMedia();
+        globalThis.window = origWin;
+        globalThis.MediaRecorder = origMR;
+        if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      }
+    });
   });
 });

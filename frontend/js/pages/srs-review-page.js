@@ -9890,6 +9890,7 @@ export class SrsReviewController {
     this.readingAudioChunks = [];
     this.readingRecordTimer = null;
     this.readingAutoStopTimeout = null;
+    this.readingTrackStopFallbackTimer = null;
     this.currentUserAudioBlob = null;
     this.currentUserAudioUrl = null;
     this.currentUserAudioElement = null;
@@ -9899,6 +9900,14 @@ export class SrsReviewController {
     this.isStartingReadingRecording = false;
     this.readingSessionToken = 0;
     this.readingVadSuspended = false;
+    this.readingTrackMuted = false;
+    this.readingActiveTrack = null;
+    this._readingTrackHandlers = null;
+    this._onMediaDeviceChange = () => {
+      if (this.activeMode === 'reading') {
+        this.refreshReadingMicDevices().catch(() => {});
+      }
+    };
 
     // Backward compatibility fields
     this.mode = 'DUE_CARDS';
@@ -10639,6 +10648,9 @@ export class SrsReviewController {
     window.addEventListener('keydown', this.onKeydown);
     window.addEventListener('popstate', this.onPopState);
     window.addEventListener('beforeunload', this.onUnload);
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+      navigator.mediaDevices.addEventListener('devicechange', this._onMediaDeviceChange);
+    }
   }
 
   /**
@@ -14705,6 +14717,30 @@ export class SrsReviewController {
   }
 
   /**
+   * Updates the live recording meter hint text & visual styling for muted/active/detected states.
+   */
+  updateReadingLiveMeterHint() {
+    if (!this.dom?.readingLiveMeterHint) return;
+    const hintEl = this.dom.readingLiveMeterHint;
+    if (this.readingTrackMuted) {
+      hintEl.classList.remove('text-secondary');
+      hintEl.classList.add('text-danger', 'fw-semibold');
+      const micDesc = this.readingActiveMicLabel ? `"${this.readingActiveMicLabel}"` : 'micro';
+      hintEl.textContent = `⚠️ Micro ${micDesc} đang bị tắt tiếng (Muted) trên Windows hoặc phím tắt bàn phím (ví dụ Fn+F4). Hãy bật lại micro rồi đọc!`;
+      return;
+    }
+    hintEl.classList.remove('text-danger', 'fw-semibold');
+    hintEl.classList.add('text-secondary');
+    if (this.readingPeakRms >= 0.003) {
+      hintEl.textContent = 'Đã bắt được tín hiệu giọng nói — bấm Dừng để chấm điểm';
+    } else if (this.readingActiveMicLabel) {
+      hintEl.textContent = `Micro: ${this.readingActiveMicLabel} — đọc chữ Hán ngay`;
+    } else {
+      hintEl.textContent = 'Đọc chữ Hán ngay — vạch xanh nhấp nháy khi micro bắt được tiếng';
+    }
+  }
+
+  /**
    * Starts microphone recording in Reading mode.
    */
   async startReadingRecording() {
@@ -14723,6 +14759,18 @@ export class SrsReviewController {
         'Vui lòng sử dụng trình duyệt hiện đại được hỗ trợ như Google Chrome, Microsoft Edge hoặc Firefox.'
       );
       return;
+    }
+
+    // Create AudioContext synchronously inside user-gesture click before awaiting getUserMedia
+    // so Chromium/Edge do not leave it suspended if a mic permission prompt appears.
+    const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    let preCreatedAudioCtx = null;
+    if (AudioCtx) {
+      try {
+        preCreatedAudioCtx = new AudioCtx();
+      } catch (e) {
+        preCreatedAudioCtx = null;
+      }
     }
 
     try {
@@ -14751,12 +14799,47 @@ export class SrsReviewController {
       }
       if (this.readingSessionToken !== sessionToken) {
         try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        if (preCreatedAudioCtx && preCreatedAudioCtx.state !== 'closed') {
+          try { preCreatedAudioCtx.close(); } catch (e) {}
+        }
         return;
       }
       this.readingStream = stream;
       const activeTrack = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks()[0] : null;
+      this.readingActiveTrack = activeTrack;
       this.readingActiveMicLabel = activeTrack && activeTrack.label ? activeTrack.label.trim() : '';
+      this.readingTrackMuted = Boolean(activeTrack && activeTrack.muted);
       this.refreshReadingMicDevices().catch(() => {});
+
+      // Monitor OS/hardware mute, unmute, and unexpected track end events
+      if (activeTrack && typeof activeTrack.addEventListener === 'function') {
+        const onMute = () => {
+          if (this.readingSessionToken !== sessionToken) return;
+          this.readingTrackMuted = true;
+          if (this.dom?.readingLiveMeterBar) {
+            this.dom.readingLiveMeterBar.style.width = '0%';
+            if (this.dom.readingLiveMeterBar.parentElement?.setAttribute) {
+              this.dom.readingLiveMeterBar.parentElement.setAttribute('aria-valuenow', '0');
+            }
+          }
+          this.updateReadingLiveMeterHint();
+        };
+        const onUnmute = () => {
+          if (this.readingSessionToken !== sessionToken) return;
+          this.readingTrackMuted = false;
+          this.updateReadingLiveMeterHint();
+        };
+        const onEnded = () => {
+          if (this.readingSessionToken !== sessionToken) return;
+          if (this.readingRecorder && this.readingRecorder.state === 'recording') {
+            this.stopReadingRecording();
+          }
+        };
+        activeTrack.addEventListener('mute', onMute);
+        activeTrack.addEventListener('unmute', onUnmute);
+        activeTrack.addEventListener('ended', onEnded);
+        this._readingTrackHandlers = { track: activeTrack, onMute, onUnmute, onEnded };
+      }
 
       // Real-time Web Audio API Energy & Voice Activity Detection (Client VAD)
       this.readingPeakRms = 0;
@@ -14764,18 +14847,22 @@ export class SrsReviewController {
       this.readingVadSuspended = false;
       if (this.dom?.readingLiveMeterBar) {
         this.dom.readingLiveMeterBar.style.width = '0%';
+        if (this.dom.readingLiveMeterBar.parentElement?.setAttribute) {
+          this.dom.readingLiveMeterBar.parentElement.setAttribute('aria-valuenow', '0');
+        }
       }
-      if (this.dom?.readingLiveMeterHint) {
-        this.dom.readingLiveMeterHint.textContent = this.readingActiveMicLabel
-          ? `Micro: ${this.readingActiveMicLabel} — đọc chữ Hán ngay`
-          : 'Đọc chữ Hán ngay — vạch xanh nhấp nháy khi micro bắt được tiếng';
-      }
-      const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+      this.updateReadingLiveMeterHint();
+
       if (AudioCtx) {
         try {
-          const audioCtx = new AudioCtx();
+          const audioCtx = preCreatedAudioCtx || new AudioCtx();
+          preCreatedAudioCtx = null;
           if (typeof audioCtx.resume === 'function' && audioCtx.state === 'suspended') {
-            await audioCtx.resume().catch(() => {});
+            // Bounded wait so suspended AudioContext never hangs recording startup indefinitely
+            await Promise.race([
+              audioCtx.resume().catch(() => {}),
+              new Promise(resolve => setTimeout(resolve, 300))
+            ]);
           }
           if (this.readingSessionToken !== sessionToken) {
             try { if (audioCtx.state !== 'closed') audioCtx.close(); } catch (e) {}
@@ -14807,6 +14894,12 @@ export class SrsReviewController {
               if (this.readingAudioContext && this.readingAudioContext.state === 'running') {
                 this.readingVadSuspended = false;
               }
+              if (this.readingActiveTrack && typeof this.readingActiveTrack.muted === 'boolean') {
+                if (this.readingTrackMuted !== this.readingActiveTrack.muted) {
+                  this.readingTrackMuted = this.readingActiveTrack.muted;
+                  this.updateReadingLiveMeterHint();
+                }
+              }
               this.readingAnalyser.getFloatTimeDomainData(buffer);
               let sumSq = 0;
               for (let i = 0; i < buffer.length; i++) {
@@ -14822,9 +14915,12 @@ export class SrsReviewController {
               if (this.dom?.readingLiveMeterBar) {
                 const meterPct = Math.min(100, Math.round(rms * 900));
                 this.dom.readingLiveMeterBar.style.width = `${meterPct}%`;
+                if (this.dom.readingLiveMeterBar.parentElement?.setAttribute) {
+                  this.dom.readingLiveMeterBar.parentElement.setAttribute('aria-valuenow', String(meterPct));
+                }
               }
-              if (this.dom?.readingLiveMeterHint && this.readingPeakRms >= 0.003) {
-                this.dom.readingLiveMeterHint.textContent = 'Đã bắt được tín hiệu giọng nói — bấm Dừng để chấm điểm';
+              if (!this.readingTrackMuted && this.readingPeakRms >= 0.003) {
+                this.updateReadingLiveMeterHint();
               }
             } catch (e) {}
           }, 25);
@@ -14853,6 +14949,20 @@ export class SrsReviewController {
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       this.readingRecorder = recorder;
 
+      const releaseCapturedStream = () => {
+        if (this.readingTrackStopFallbackTimer) {
+          clearTimeout(this.readingTrackStopFallbackTimer);
+          this.readingTrackStopFallbackTimer = null;
+        }
+        this._detachReadingTrackListeners();
+        try {
+          stream.getTracks().forEach(t => t.stop());
+        } catch (e) {}
+        if (this.readingStream === stream) {
+          this.readingStream = null;
+        }
+      };
+
       recorder.ondataavailable = (event) => {
         if (this.readingSessionToken !== sessionToken) return;
         if (event.data && event.data.size > 0) {
@@ -14860,7 +14970,20 @@ export class SrsReviewController {
         }
       };
 
+      recorder.onerror = (event) => {
+        releaseCapturedStream();
+        if (this.readingSessionToken !== sessionToken) return;
+        console.warn('[SRS Reading] MediaRecorder error:', event?.error || event);
+        this.showReadingError(
+          'Lỗi ghi âm micro',
+          'Trình duyệt gặp sự cố khi thu âm từ micro hiện tại.',
+          'Vui lòng kiểm tra kết nối micro hoặc chọn lại thiết bị micro khác rồi bấm "Thử đọc lại".'
+        );
+      };
+
       recorder.onstop = () => {
+        // Release microphone tracks AFTER MediaRecorder finishes flushing final chunk
+        releaseCapturedStream();
         if (this.readingSessionToken !== sessionToken) return;
         const finalBlob = new Blob(this.readingAudioChunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
         this.handleRecordingFinished(finalBlob);
@@ -14892,6 +15015,9 @@ export class SrsReviewController {
       }, 15000);
 
     } catch (err) {
+      if (preCreatedAudioCtx && preCreatedAudioCtx.state !== 'closed') {
+        try { preCreatedAudioCtx.close(); } catch (_) {}
+      }
       console.warn('[SRS Reading] Microphone permission or capture failed:', err);
       this.cleanUpReadingMedia();
       const isDenied = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError';
@@ -14905,6 +15031,24 @@ export class SrsReviewController {
     } finally {
       this.isStartingReadingRecording = false;
     }
+  }
+
+  /**
+   * Detaches mute/unmute/ended listeners from the active microphone track.
+   */
+  _detachReadingTrackListeners() {
+    if (this._readingTrackHandlers && this._readingTrackHandlers.track) {
+      const { track, onMute, onUnmute, onEnded } = this._readingTrackHandlers;
+      try {
+        if (typeof track.removeEventListener === 'function') {
+          track.removeEventListener('mute', onMute);
+          track.removeEventListener('unmute', onUnmute);
+          track.removeEventListener('ended', onEnded);
+        }
+      } catch (_) {}
+    }
+    this._readingTrackHandlers = null;
+    this.readingActiveTrack = null;
   }
 
   /**
@@ -14938,15 +15082,40 @@ export class SrsReviewController {
     this.readingAnalyser = null;
 
     if (this.readingRecorder && this.readingRecorder.state === 'recording') {
+      const streamPendingStop = this.readingStream;
       try {
+        // Request final chunk & stop asynchronously; recorder.onstop will stop stream tracks after flush
         this.readingRecorder.stop();
       } catch (e) {
         console.warn('[SRS Reading] Stop recorder error:', e);
+        this._detachReadingTrackListeners();
+        if (streamPendingStop) {
+          try { streamPendingStop.getTracks().forEach(t => t.stop()); } catch (_) {}
+          if (this.readingStream === streamPendingStop) this.readingStream = null;
+        }
+        return;
       }
-    }
 
-    // Stop microphone tracks immediately
-    if (this.readingStream) {
+      // Safety fallback in case a browser fails to fire onstop so mic LED is never leaked
+      if (streamPendingStop) {
+        if (this.readingTrackStopFallbackTimer) {
+          clearTimeout(this.readingTrackStopFallbackTimer);
+        }
+        this.readingTrackStopFallbackTimer = setTimeout(() => {
+          this.readingTrackStopFallbackTimer = null;
+          if (this.readingStream === streamPendingStop) {
+            this._detachReadingTrackListeners();
+            try { streamPendingStop.getTracks().forEach(t => t.stop()); } catch (_) {}
+            this.readingStream = null;
+          }
+        }, 1500);
+        if (typeof this.readingTrackStopFallbackTimer.unref === 'function') {
+          this.readingTrackStopFallbackTimer.unref();
+        }
+      }
+    } else if (this.readingStream) {
+      // Recorder was not actively recording — release tracks immediately
+      this._detachReadingTrackListeners();
       try {
         this.readingStream.getTracks().forEach(t => t.stop());
       } catch (e) {}
@@ -14968,6 +15137,34 @@ export class SrsReviewController {
    */
   async handleRecordingFinished(audioBlob) {
     const requestToken = this.readingSessionToken;
+    const livePeak = Number(this.readingPeakRms || 0);
+    const liveSpeechFrames = Number(this.readingSpeechFrames || 0);
+
+    // Retain blob & playback URL early (even for tiny muted/silent recordings) so learner can inspect playback
+    if (audioBlob && audioBlob.size >= 100) {
+      this.currentUserAudioBlob = audioBlob;
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          if (this.currentUserAudioUrl) {
+            URL.revokeObjectURL(this.currentUserAudioUrl);
+          }
+          this.currentUserAudioUrl = URL.createObjectURL(audioBlob);
+        } catch (e) {}
+      }
+    }
+
+    // Explicit OS/Hardware-muted microphone detection BEFORE size/VAD checks
+    // (Opus DTX compresses 1-2s of muted silence to ~340 bytes, which previously triggered a misleading "too short" error)
+    if (this.readingTrackMuted && livePeak < 0.001 && liveSpeechFrames < 1) {
+      const micName = this.readingActiveMicLabel || 'Micro mặc định';
+      this.showReadingError(
+        'Micro đang bị tắt tiếng (Muted)',
+        `Thiết bị "${micName}" đang bị tắt tiếng ở mức Windows hoặc phím tắt phần cứng, nên trình duyệt không nhận được âm thanh nào.`,
+        'Hãy bấm phím bật micro trên bàn phím (thường là F4 hoặc Fn+F4), hoặc mở Windows Settings → System → Sound → Input để bỏ tắt tiếng (Unmute) và tăng âm lượng micro, sau đó bấm "Thử đọc lại".'
+      );
+      return;
+    }
+
     if (!audioBlob || audioBlob.size < 500) {
       this.showReadingError(
         'Bản ghi âm quá ngắn',
@@ -14977,18 +15174,8 @@ export class SrsReviewController {
       return;
     }
 
-    // Retain blob & playback URL first so learner can inspect/replay audio even on error
-    this.currentUserAudioBlob = audioBlob;
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      try {
-        this.currentUserAudioUrl = URL.createObjectURL(audioBlob);
-      } catch (e) {}
-    }
-
     // Client-side dead-mic safeguard: only verify deeper if live VAD missed signal,
     // and only block locally when decoded PCM confirms true dead-air (< 0.0005 peak).
-    const livePeak = Number(this.readingPeakRms || 0);
-    const liveSpeechFrames = Number(this.readingSpeechFrames || 0);
     if (!this.readingVadSuspended && livePeak < 0.001 && liveSpeechFrames < 1) {
       const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
       let confirmedDeadMic = true;
@@ -15027,7 +15214,7 @@ export class SrsReviewController {
         this.readingPeakRms = 0;
         this.readingSpeechFrames = 0;
         const micNote = this.readingActiveMicLabel
-          ? `Micro đang dùng "${this.readingActiveMicLabel}" chỉ thu được khoảng lặng. Hãy bấm "Nghe lại bản ghi" để kiểm tra hoặc chọn lại đúng micro ở màn hình trước.`
+          ? `Micro đang dùng "${this.readingActiveMicLabel}" chỉ thu được khoảng lặng. Hãy kiểm tra micro không bị tắt tiếng (Fn+F4 / Windows Sound), bấm "Nghe lại bản ghi" để kiểm tra hoặc chọn lại đúng micro ở màn hình trước.`
           : 'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu hoặc đổi thiết bị micro.';
         this.showReadingError(
           'Không phát hiện thấy tiếng nói',
@@ -15066,7 +15253,6 @@ export class SrsReviewController {
     } catch (err) {
       if (requestToken !== this.readingSessionToken) return;
       console.error('[SRS Reading] Assessment failed:', err);
-      this.cleanUpReadingMedia();
       const status = err.status;
       const isUnconfigured = status === 503;
       const isRateLimited = status === 429;
@@ -15346,10 +15532,16 @@ export class SrsReviewController {
       clearTimeout(this.readingAutoStopTimeout);
       this.readingAutoStopTimeout = null;
     }
+    if (this.readingTrackStopFallbackTimer) {
+      clearTimeout(this.readingTrackStopFallbackTimer);
+      this.readingTrackStopFallbackTimer = null;
+    }
+    this._detachReadingTrackListeners();
     if (this.readingRecorder) {
       try {
         this.readingRecorder.ondataavailable = null;
         this.readingRecorder.onstop = null;
+        this.readingRecorder.onerror = null;
       } catch (e) {}
       if (this.readingRecorder.state !== 'inactive') {
         try {
@@ -15400,6 +15592,7 @@ export class SrsReviewController {
     }
     this.readingAnalyser = null;
     this.readingVadSuspended = false;
+    this.readingTrackMuted = false;
     this.readingPeakRms = 0;
     this.readingSpeechFrames = 0;
     this.readingAudioChunks = [];
@@ -16169,6 +16362,9 @@ export class SrsReviewController {
     window.removeEventListener('keydown', this.onKeydown);
     window.removeEventListener('popstate', this.onPopState);
     window.removeEventListener('beforeunload', this.onUnload);
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.removeEventListener === 'function') {
+      navigator.mediaDevices.removeEventListener('devicechange', this._onMediaDeviceChange);
+    }
   }
 }
 
