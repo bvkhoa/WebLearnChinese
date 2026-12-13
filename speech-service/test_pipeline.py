@@ -729,6 +729,82 @@ def test_v2_calibration_and_slash_variants():
     print("  [PASS] Tone Engine V2, slash variants, digit mapping, and 'Tốt thấp' [62..68] cap verified")
 
 
+def test_v3_mandarin_wrong_word_discrimination():
+    print("Testing V3 Mandarin Phonological Discrimination (Wrong Chinese Words vs Legitimate L2 Accents)...")
+    import json
+    from unittest.mock import patch
+    import urllib.request
+    from app.core.azure_assessor import (
+        score_initial_similarity,
+        score_final_similarity,
+        call_groq_whisper_pronunciation_api,
+        merge_azure_and_local_assessment,
+    )
+
+    # 1. Direct phonological unit checks (apical -i, medial glide isolation, unrelated consonants)
+    assert score_final_similarity("x", "ie", "l", "i", 0.9) < 20.0, "ie vs i must NOT match on medial glide 'i'"
+    assert score_final_similarity("x", "ie", "sh", "i", 0.9) < 20.0, "ie vs apical shi must NOT match"
+    assert score_final_similarity("sh", "ui", "h", "uo", 0.9) < 20.0, "uei vs uo must NOT match on medial 'u'"
+    assert score_final_similarity("h", "ao", "zh", "uang", 0.9) < 40.0, "ao vs uang must NOT score high"
+    assert score_initial_similarity("x", "l", 0.9) < 20.0
+    assert score_initial_similarity("sh", "h", 0.9) < 20.0
+    assert score_initial_similarity("b", "k", 0.9) < 20.0
+    # Legitimate L2 confusions still get fair partial credit
+    assert score_final_similarity("q", "ing", "q", "in", 0.9) >= 70.0, "in/ing minimal pair must get fair credit"
+    assert score_final_similarity("sh", "i", "s", "i", 0.9) >= 70.0, "apical shi/si minimal pair must get fair credit"
+    assert score_initial_similarity("s", "sh", 0.9) >= 70.0, "s/sh minimal pair must get fair credit"
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+        def getcode(self): return 200
+        def read(self): return self._data
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+
+    def _eval_case(rec_text: str, target_hanzi: str, target_py: str, tone_score: int = 90, tone_ok: bool = True):
+        syls = parse_target_syllables(target_hanzi, target_py)
+        ev = [{**s, "detected_tone": s["target_tone"], "tone_correct": tone_ok, "score": tone_score, "contour": [3.0]*20} for s in syls]
+        fake_json = {"text": rec_text, "segments": [{"avg_logprob": -0.25, "no_speech_prob": 0.03}]}
+        with patch.object(urllib.request, "urlopen", return_value=_FakeResp(fake_json)):
+            cloud = call_groq_whisper_pronunciation_api(b"RIFF0000", target_hanzi, ev, "gsk_test")
+        return merge_azure_and_local_assessment(target_hanzi, target_py, ev, {"snr_db": 18.0}, cloud)
+
+    # 2. Completely wrong Chinese words MUST score very low (<= 15) and NEVER praise finals or tones
+    wrong_word_pairs = [
+        ("历史考", "谢谢", "xièxie"),
+        ("你是狗", "谢谢", "xièxie"),
+        ("你好", "谢谢", "xièxie"),
+        ("火", "水", "shuǐ"),
+        ("二", "一", "yī"),
+        ("三", "一", "yī"),
+        ("谢谢", "请问", "qǐngwèn"),
+        ("历史", "中国", "zhōngguó"),
+    ]
+    for rec, tgt, py in wrong_word_pairs:
+        rep = _eval_case(rec, tgt, py)
+        assert rep["overallScore"] <= 15, f"Wrong Chinese word '{rec}' for '{tgt}' ({py}) scored too high: {rep['overallScore']} ({rep['components']})"
+        assert "Khá tốt" not in rep["components"]["finalsFeedback"], f"Wrong word '{rec}' praised finals: {rep['components']['finalsFeedback']}"
+        assert "phát âm chuẩn" not in rep["components"]["tonesFeedback"], f"Wrong word '{rec}' praised tones: {rep['components']['tonesFeedback']}"
+        assert "đọc nhầm sang từ khác" in rep["summaryVi"], f"Expected clear wrong-word summary for '{rec}' vs '{tgt}', got: {rep['summaryVi']}"
+
+    # 3. Same vowel but completely wrong initial (妈 mā vs 爸 bà) must fail (< 45 -> SM-2 Requeue)
+    rep_maba = _eval_case("爸", "妈", "mā")
+    assert rep_maba["overallScore"] < 45, f"Expected < 45 for 爸 vs 妈, got {rep_maba['overallScore']}"
+
+    # 4. Exact match & legitimate L2 minimal-pair accents still score accurately
+    rep_exact = _eval_case("谢谢", "谢谢", "xièxie")
+    assert rep_exact["overallScore"] >= 90, f"Exact match 谢谢 dropped: {rep_exact['overallScore']}"
+
+    rep_l2_init = _eval_case("四", "是", "shì")
+    assert 72 <= rep_l2_init["overallScore"] <= 92, f"L2 s/sh accent 四 for 是 out of range: {rep_l2_init['overallScore']}"
+
+    rep_l2_nasal = _eval_case("寝", "请", "qǐng")
+    assert 72 <= rep_l2_nasal["overallScore"] <= 92, f"L2 in/ing accent 寝 for 请 out of range: {rep_l2_nasal['overallScore']}"
+
+    print("  [PASS] V3 Mandarin phonological discrimination verified across wrong-word & L2 minimal-pair matrix")
+
+
 if __name__ == "__main__":
     test_sandhi_rules()
     test_audio_gates()
@@ -742,4 +818,5 @@ if __name__ == "__main__":
     test_azure_hybrid_assessor()
     test_remediated_speech_invariants()
     test_v2_calibration_and_slash_variants()
+    test_v3_mandarin_wrong_word_discrimination()
     print("\nALL SPEECH ENGINE TESTS PASSED SUCCESSFULLY! ✓")

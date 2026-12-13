@@ -41,33 +41,105 @@ _HIGH_SIM_INITIAL_GROUPS = [
     {"c", "ch"},
     {"s", "sh"},
     {"z", "c"},
-    {"c", "s"},
     {"zh", "ch"},
-    {"ch", "sh"},
     {"n", "l"},
     {"f", "h"},
 ]
 
-# Medium-similarity initial groups (strictly same manner-of-articulation families, excluding zero-initial/y/w)
+# Narrow medium-similarity initial pairs (acoustically adjacent sibilants/affricates/liquids ONLY;
+# unrelated consonants like b/k, f/x, h/sh, x/l must NOT receive partial credit)
 _MED_SIM_INITIAL_GROUPS = [
-    {"b", "p", "d", "t", "g", "k"},  # Plosives
-    {"f", "h", "s", "sh", "x", "r"},  # Fricatives
-    {"z", "zh", "c", "ch", "j", "q"},  # Affricates
-    {"m", "n", "l"},  # Nasals & Lateral approximants
+    {"s", "x"},
+    {"sh", "x"},
+    {"c", "s"},
+    {"z", "s"},
+    {"ch", "sh"},
+    {"zh", "sh"},
+    {"zh", "r"},
+    {"r", "l"},
+    {"m", "n"},
 ]
 
-# High-similarity final groups (front/back nasal pairs & close vowel rounding)
-_HIGH_SIM_FINAL_GROUPS = [
-    {"an", "ang", "ian", "iang", "uan", "uang", "van"},
-    {"en", "eng", "in", "ing", "uen", "un", "vn", "ong", "iong"},
-    {"a", "ia", "ua"},
-    {"o", "uo", "e", "er", "ao", "ou"},
-    {"e", "ie", "ue", "ve", "ei", "uei", "ui"},
-    {"i", "v", "ü", "yi", "yu", "ei", "ui", "uei"},
-    {"u", "wu", "ou", "iou", "iu"},
-    {"ai", "ei", "uai", "uei", "ui"},
-    {"ao", "iao", "ou", "iou", "iu"},
-]
+# Strict L2 minimal-pair final confusions (front/back nasal pairs, close vowel rounding,
+# apical z/zh vowels, back-mid o/uo/e, and same-rime medial glide drops)
+_HIGH_SIM_FINAL_PAIRS = {
+    frozenset(("an", "ang")),
+    frozenset(("ian", "iang")),
+    frozenset(("uan", "uang")),
+    frozenset(("en", "eng")),
+    frozenset(("in", "ing")),
+    frozenset(("uen", "ueng")),
+    frozenset(("uen", "ong")),
+    frozenset(("eng", "ong")),
+    frozenset(("ing", "iong")),
+    frozenset(("vn", "in")),
+    frozenset(("van", "ian")),
+    frozenset(("van", "uan")),
+    frozenset(("i", "v")),
+    frozenset(("u", "v")),
+    frozenset(("ie", "ve")),
+    frozenset(("_ih_z", "_ih_zh")),
+    frozenset(("o", "uo")),
+    frozenset(("e", "o")),
+    frozenset(("e", "uo")),
+    frozenset(("er", "e")),
+    frozenset(("a", "ia")),
+    frozenset(("a", "ua")),
+    frozenset(("ai", "uai")),
+    frozenset(("ei", "uei")),
+    frozenset(("ao", "iao")),
+    frozenset(("ou", "iou")),
+    frozenset(("an", "ian")),
+    frozenset(("an", "uan")),
+    frozenset(("ang", "iang")),
+    frozenset(("ang", "uang")),
+    frozenset(("en", "uen")),
+    frozenset(("eng", "ueng")),
+    frozenset(("ong", "iong")),
+}
+
+# Canonical Mandarin final decomposition into (medial, nucleus, coda)
+# Prevents medial glides (e.g. 'i' in 'ie', 'u' in 'uang') from falsely matching unrelated vowels
+_MANDARIN_FINAL_PARTS: Dict[str, Tuple[str, str, str]] = {
+    "a": ("", "a", ""),
+    "ia": ("i", "a", ""),
+    "ua": ("u", "a", ""),
+    "o": ("", "o", ""),
+    "uo": ("u", "o", ""),
+    "e": ("", "e", ""),
+    "ie": ("i", "e", ""),
+    "ve": ("v", "e", ""),
+    "er": ("", "er", ""),
+    "i": ("", "i", ""),
+    "u": ("", "u", ""),
+    "v": ("", "v", ""),
+    "_ih_z": ("", "_ih_z", ""),
+    "_ih_zh": ("", "_ih_zh", ""),
+    "ai": ("", "a", "i"),
+    "uai": ("u", "a", "i"),
+    "ei": ("", "e", "i"),
+    "uei": ("u", "e", "i"),
+    "ao": ("", "a", "u"),
+    "iao": ("i", "a", "u"),
+    "ou": ("", "o", "u"),
+    "iou": ("i", "o", "u"),
+    "an": ("", "a", "n"),
+    "ian": ("i", "a", "n"),
+    "uan": ("u", "a", "n"),
+    "van": ("v", "a", "n"),
+    "en": ("", "e", "n"),
+    "in": ("", "i", "n"),
+    "uen": ("u", "e", "n"),
+    "vn": ("", "v", "n"),
+    "ang": ("", "a", "ng"),
+    "iang": ("i", "a", "ng"),
+    "uang": ("u", "a", "ng"),
+    "eng": ("", "e", "ng"),
+    "ing": ("", "i", "ng"),
+    "ueng": ("u", "e", "ng"),
+    "ong": ("", "o", "ng"),
+    "iong": ("i", "o", "ng"),
+}
 
 # Common Whisper noise/gibberish hallucination phrases when fed non-Chinese audio
 _WHISPER_HALLUCINATION_PHRASES = (
@@ -212,10 +284,22 @@ def split_pinyin_initial_final(clean_pinyin: str) -> Tuple[str, str]:
 def _normalize_final(initial: str, final: str) -> str:
     """
     Normalizes Pinyin orthographic abbreviations to canonical phonological finals
-    so e.g. 'ui' == 'uei', 'iu' == 'iou', 'un' == 'uen', and 'j/q/x/y + u' == 'v'.
+    so e.g. 'ui' == 'uei', 'iu' == 'iou', 'un' == 'uen', 'j/q/x/y + u' == 'v',
+    and apical vowels z/c/s+i ('_ih_z') & zh/ch/sh/r+i ('_ih_zh') stay distinct from palatal 'i'.
     """
     f = (final or "").strip().lower().replace("ü", "v")
     ini = (initial or "").strip().lower()
+
+    # Strip erhua suffix (e.g. wanr -> wan, dianr -> dian) except standalone 'er'
+    if len(f) >= 2 and f != "er" and f.endswith("r"):
+        f = f[:-1]
+
+    # Apical vowels (distinct phonemes from palatal [i] and diphthong [ie])
+    if f == "i":
+        if ini in ("z", "c", "s"):
+            return "_ih_z"
+        if ini in ("zh", "ch", "sh", "r"):
+            return "_ih_zh"
 
     if ini == "y":
         if f == "i":
@@ -272,9 +356,29 @@ def _normalize_final(initial: str, final: str) -> str:
     return f
 
 
+def _decompose_mandarin_final(norm_final: str) -> Tuple[str, str, str]:
+    """Decomposes a canonical Mandarin final into (medial, nucleus, coda)."""
+    if norm_final in _MANDARIN_FINAL_PARTS:
+        return _MANDARIN_FINAL_PARTS[norm_final]
+    # Defensive fallback for rare/non-standard finals
+    coda = ""
+    rest = norm_final
+    if rest.endswith("ng"):
+        coda = "ng"
+        rest = rest[:-2]
+    elif rest.endswith("n"):
+        coda = "n"
+        rest = rest[:-1]
+    medial = ""
+    if len(rest) >= 2 and rest[0] in ("i", "u", "v"):
+        medial = rest[0]
+        rest = rest[1:]
+    return medial, rest, coda
+
+
 def score_initial_similarity(t_ini: str, r_ini: str, acoustic_conf: float = 0.88) -> float:
     """
-    Computes smooth articulatory similarity score (0..100) between target initial and recognized initial.
+    Computes strict Mandarin articulatory similarity score (0..100) between target initial and recognized initial.
     """
     t = (t_ini or "").strip().lower()
     r = (r_ini or "").strip().lower()
@@ -282,23 +386,23 @@ def score_initial_similarity(t_ini: str, r_ini: str, acoustic_conf: float = 0.88
     if t == r:
         return float(np.clip(84.0 + 14.0 * acoustic_conf, 84.0, 98.0))
 
-    # Orthographic glide equivalence ONLY (zero-initial vs y/w)
-    if {t, r} <= {"", "y", "w"}:
+    # Orthographic glide equivalence ONLY between zero-initial and its own glide (NOT y vs w)
+    if {t, r} in ({"", "y"}, {"", "w"}):
         return float(np.clip(74.0 + 12.0 * acoustic_conf, 74.0, 86.0))
 
     # Extraneous consonant initial on zero-initial target (or dropping initial completely)
     if t == "" or r == "":
-        return float(np.clip(12.0 + 8.0 * acoustic_conf, 10.0, 22.0))
+        return float(np.clip(10.0 + 8.0 * acoustic_conf, 10.0, 18.0))
 
     for grp in _HIGH_SIM_INITIAL_GROUPS:
         if t in grp and r in grp:
-            return float(np.clip(72.0 + 12.0 * acoustic_conf, 72.0, 84.0))
+            return float(np.clip(70.0 + 12.0 * acoustic_conf, 70.0, 82.0))
 
     for grp in _MED_SIM_INITIAL_GROUPS:
         if t in grp and r in grp:
-            return float(np.clip(54.0 + 10.0 * acoustic_conf, 52.0, 65.0))
+            return float(np.clip(36.0 + 10.0 * acoustic_conf, 36.0, 46.0))
 
-    return float(np.clip(12.0 + 8.0 * acoustic_conf, 10.0, 22.0))
+    return float(np.clip(8.0 + 8.0 * acoustic_conf, 8.0, 16.0))
 
 
 def score_final_similarity(
@@ -309,7 +413,8 @@ def score_final_similarity(
     acoustic_conf: float = 0.88
 ) -> float:
     """
-    Computes smooth articulatory similarity score (0..100) between target final and recognized final.
+    Computes strict Mandarin phonological similarity (0..100) between target final and recognized final
+    using canonical (medial, nucleus, coda) structure so unrelated finals never get inflated credit.
     """
     tf = _normalize_final(t_ini, t_fin)
     rf = _normalize_final(r_ini, r_fin)
@@ -317,33 +422,34 @@ def score_final_similarity(
     if not tf or not rf:
         return 10.0
 
-    if tf == rf or t_fin == r_fin:
+    if tf == rf:
         return float(np.clip(84.0 + 14.0 * acoustic_conf, 84.0, 98.0))
 
-    # Retroflex vowel 'er' ([ɑɻ]) shares nuclear vowel articulation with open 'a'/'e'
-    if (tf == "er" and rf in ("a", "e")) or (rf == "er" and tf in ("a", "e")):
-        return float(np.clip(70.0 + 10.0 * acoustic_conf, 70.0, 80.0))
+    pair_key = frozenset((tf, rf))
+    if pair_key in _HIGH_SIM_FINAL_PAIRS:
+        return float(np.clip(70.0 + 12.0 * acoustic_conf, 70.0, 82.0))
 
-    # Check high-similarity final groups (nasal pairs an/ang, en/eng, in/ing, etc.)
-    for grp in _HIGH_SIM_FINAL_GROUPS:
-        if (tf in grp or t_fin in grp) and (rf in grp or r_fin in grp):
-            return float(np.clip(74.0 + 12.0 * acoustic_conf, 74.0, 85.0))
+    t_med, t_nuc, t_coda = _decompose_mandarin_final(tf)
+    r_med, r_nuc, r_coda = _decompose_mandarin_final(rf)
 
-    # Check shared main nuclear vowel ('a', 'e', 'i', 'o', 'u', 'v')
-    main_vowels = ("a", "o", "e", "i", "u", "v")
-    shared_main = any(v in tf and v in rf for v in main_vowels)
+    # Same nuclear vowel AND same coda (differing only in medial glide, e.g. ia vs ua)
+    if t_nuc == r_nuc and t_coda == r_coda:
+        # 'e' [ɤ] vs 'ie'/'ve' [ɛ] has distinct vowel quality compared to open 'a' glides
+        if t_nuc == "e" and (t_med == "" or r_med == ""):
+            return float(np.clip(34.0 + 8.0 * acoustic_conf, 34.0, 42.0))
+        return float(np.clip(56.0 + 10.0 * acoustic_conf, 56.0, 66.0))
 
-    # Check shared nasal coda (-n / -ng)
-    both_nasal = (tf.endswith("n") or tf.endswith("ng")) and (rf.endswith("n") or rf.endswith("ng"))
+    # Same nuclear vowel with front/back nasal confusion across different medials (e.g. an vs iang)
+    both_nasal = t_coda in ("n", "ng") and r_coda in ("n", "ng")
+    if t_nuc == r_nuc and both_nasal:
+        return float(np.clip(48.0 + 10.0 * acoustic_conf, 48.0, 58.0))
 
-    if shared_main and both_nasal:
-        return float(np.clip(70.0 + 10.0 * acoustic_conf, 68.0, 80.0))
-    if shared_main:
-        return float(np.clip(62.0 + 10.0 * acoustic_conf, 60.0, 74.0))
-    if both_nasal:
-        return float(np.clip(48.0 + 10.0 * acoustic_conf, 45.0, 58.0))
+    # Same nuclear vowel ONLY, different coda (e.g. a vs ao, a vs an, i vs in) -> clearly wrong final
+    if t_nuc == r_nuc:
+        return float(np.clip(26.0 + 10.0 * acoustic_conf, 26.0, 36.0))
 
-    return float(np.clip(10.0 + 8.0 * acoustic_conf, 8.0, 20.0))
+    # Different nuclear vowel (e.g. ie vs i, ie vs _ih_zh, ie vs ao, uei vs uo) -> unrelated final
+    return float(np.clip(8.0 + 8.0 * acoustic_conf, 8.0, 16.0))
 
 
 _DIGIT_TO_HANZI = {
@@ -679,10 +785,21 @@ def call_groq_whisper_pronunciation_api(
                 cand_init_s = cand_fin_s
                 cand_w_acc = cand_fin_s
 
-            if cand_init_s < 35.0 and t_ini:
+            if cand_init_s < 25.0 and t_ini:
+                cand_w_acc = min(cand_w_acc, 38.0)
+            elif cand_init_s < 35.0 and t_ini:
                 cand_w_acc = min(cand_w_acc, 48.0)
 
-            if cand_init_s < 40.0 and cand_fin_s < 40.0:
+            if cand_fin_s < 25.0:
+                cand_w_acc = min(cand_w_acc, 25.0)
+
+            # Both initial and final failed (or orthographic y/w glide with wrong final,
+            # or non-exact initial with completely wrong final) -> unrelated syllable
+            is_true_consonant_init = t_ini not in ("", "y", "w")
+            if (
+                ((not is_true_consonant_init or cand_init_s < 48.0) and cand_fin_s < 40.0)
+                or (cand_fin_s < 25.0 and cand_init_s < 84.0)
+            ):
                 cand_init_s = 10.0
                 cand_fin_s = 10.0
                 cand_w_acc = 10.0
@@ -952,23 +1069,25 @@ def merge_azure_and_local_assessment(
             local_tone_score = 0.0
             syl_copy["tone_correct"] = False
 
-        # Suppress tone score when syllable is omitted or completely unrelated (< 35 phonetic accuracy)
-        # Preserve authentic local Chao 5-Scale tone classification & score when >= 35 (no fake w_acc override)
-        if err_type == "Omission" or w_acc < 35.0:
+        # Suppress tone score when syllable is omitted or mismatched (< 45 phonetic accuracy)
+        # Preserve authentic local Chao 5-Scale tone classification & score when >= 45 (no fake w_acc override)
+        if err_type == "Omission" or w_acc < 45.0:
             syl_copy["tone_correct"] = False
             local_tone_score = min(local_tone_score, w_acc)
             syl_copy["feedback"] = "Chưa phát âm đúng âm tiết mục tiêu nên chưa chấm được thanh điệu."
+        elif err_type == "Mispronunciation" and w_acc < 55.0:
+            local_tone_score = min(local_tone_score, w_acc)
 
         # Balanced 3-Dimension Syllable Score:
         # 30% Initial (Thanh mẫu) + 35% Final (Vận mẫu) + 35% Tone (Thanh điệu)
         if init_s is not None:
             hybrid_syl_score = int(round(0.30 * init_s + 0.35 * fin_s + 0.35 * local_tone_score))
             if init_s < 35.0:
-                hybrid_syl_score = min(hybrid_syl_score, int(round(35.0 + 0.5 * init_s)))
+                hybrid_syl_score = min(hybrid_syl_score, int(round(30.0 + 0.4 * init_s)))
         else:
             hybrid_syl_score = int(round(0.65 * fin_s + 0.35 * local_tone_score))
 
-        if err_type == "Omission" or w_acc < 35.0:
+        if err_type == "Omission" or w_acc < 45.0:
             hybrid_syl_score = min(hybrid_syl_score, int(round(w_acc)))
 
         syl_copy["initial"] = initial_py
@@ -993,8 +1112,8 @@ def merge_azure_and_local_assessment(
         overall_score = int(round(overall_score * (float(len(enriched_syllables)) / float(len(enriched_syllables) + extra_insertions))))
     local_tone_avg = float(np.mean([s["tone_score"] for s in enriched_syllables])) if enriched_syllables else accuracy_score
 
-    # Only cap when the entire word is completely unrelated gibberish (accuracy_score < 35)
-    if accuracy_score < 35.0 and completeness_score == 0.0:
+    # Strictly cap when zero target syllables matched (wrong word / unrelated speech)
+    if completeness_score == 0.0 and accuracy_score < 45.0:
         overall_score = min(overall_score, int(round(accuracy_score)))
     elif enriched_syllables:
         all_tones_ok = all(s["tone_correct"] for s in enriched_syllables)
@@ -1057,8 +1176,10 @@ def merge_azure_and_local_assessment(
         hz = s["hanzi"]
         t_target = s["target_tone"]
         t_det = s["detected_tone"]
-        if s["azure_accuracy"] < 35.0:
+        if s["azure_accuracy"] < 45.0 or s.get("error_type") == "Omission":
             tones_fb_list.append(f"Chữ '{hz}': Chưa phát âm đúng âm tiết nên không tính điểm thanh điệu ({s['score']}đ).")
+        elif s.get("error_type") == "Mispronunciation":
+            tones_fb_list.append(f"Chữ '{hz}': Âm tiết phát âm còn lệch so với mẫu nên thanh điệu chưa đạt ({s['score']}đ).")
         elif s["tone_correct"]:
             if s.get("sandhi_applied"):
                 tones_fb_list.append(f"Chữ '{hz}': Biến điệu chuẩn sang thanh {t_target} ({s['score']}đ).")
@@ -1084,7 +1205,10 @@ def merge_azure_and_local_assessment(
         summary_vi = f"Đã phát âm gần đúng từ '{target_text}' ({target_pinyin}), cần chỉnh nhẹ khẩu hình hoặc thanh điệu."
         retry_advice = "Hãy xem gợi ý Thanh mẫu / Vận mẫu bên dưới để chỉnh nhẹ âm bị lệch ở lần ôn tiếp theo."
     else:
-        summary_vi = f"Phát âm chưa khớp với từ mục tiêu '{target_text}' ({target_pinyin})."
+        if completeness_score == 0.0 and overall_score < 25 and recognized_text:
+            summary_vi = f"Bạn đang đọc nhầm sang từ khác ('{recognized_text}') thay vì từ mục tiêu '{target_text}' ({target_pinyin})."
+        else:
+            summary_vi = f"Phát âm chưa khớp với từ mục tiêu '{target_text}' ({target_pinyin})."
         retry_advice = "Vui lòng nghe kỹ lại âm mẫu, đọc đúng từ mục tiêu và thử lại (thẻ sẽ được ôn lại trong phiên)."
 
     return {
