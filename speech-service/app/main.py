@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.audio_gate import decode_audio_to_mono_16k, inspect_audio_quality
 from app.core.tone_sandhi import parse_target_syllables
-from app.core.pitch_tracker import extract_f0_contour, normalize_to_chao_scale, segment_and_interpolate_syllables
+from app.core.pitch_tracker import extract_f0_contour, normalize_to_chao_scale, segment_syllable_pitch_bundles
 from app.core.evaluator import score_syllable, generate_assessment_report
 from app.core.azure_assessor import assess_with_azure_hybrid, get_azure_config
 
@@ -119,25 +119,45 @@ def _evaluate_reading_sync(audio_bytes: bytes, text: str, pinyin_str: str) -> JS
         )
 
     chao = normalize_to_chao_scale(f0, voiced)
-    syllable_contours = segment_and_interpolate_syllables(chao, voiced, num_syllables)
 
-    # 5. Syllable scoring
-    evaluated_syllables = []
-    for i, syl in enumerate(syllables):
-        contour = syllable_contours[i] if i < len(syllable_contours) else syllable_contours[0]
-        is_half_third = (syl.get("sandhi_note", "").find("bàn shàng") != -1)
-        prev_tone = syllables[i - 1]["target_tone"] if i > 0 else None
-        res = score_syllable(contour, syl["target_tone"], is_half_third, prev_tone=prev_tone)
+    def _score_syllables_with_hints(word_hints=None):
+        syllable_contours, st_contours, durations_sec = segment_syllable_pitch_bundles(
+            f0, chao, voiced, num_syllables, pcm=pcm, sr=sr, word_hints=word_hints
+        )
+        out = []
+        for i, syl in enumerate(syllables):
+            contour = syllable_contours[i] if i < len(syllable_contours) else syllable_contours[0]
+            st_c = st_contours[i] if i < len(st_contours) else None
+            dur_s = durations_sec[i] if i < len(durations_sec) else None
+            is_half_third = (syl.get("sandhi_note", "").find("bàn shàng") != -1)
+            prev_tone = syllables[i - 1]["target_tone"] if i > 0 else None
+            next_tone = syllables[i + 1]["target_tone"] if i < len(syllables) - 1 else None
+            next_contour = syllable_contours[i + 1] if i < len(syllable_contours) - 1 else None
+            is_final_or_isolated = (i == len(syllables) - 1)
+            res = score_syllable(
+                contour,
+                syl["target_tone"],
+                is_half_third,
+                prev_tone=prev_tone,
+                st_contour=st_c,
+                is_final_or_isolated=is_final_or_isolated,
+                next_tone=next_tone,
+                next_contour=next_contour,
+                duration_sec=dur_s,
+                alt_target_tones=syl.get("alt_target_tones"),
+            )
+            out.append({
+                **syl,
+                "detected_tone": res["detected_tone"],
+                "tone_correct": res["tone_correct"],
+                "score": res["score"],
+                "feedback": res["feedback"],
+                "contour": res["contour"]
+            })
+        return out
 
-        syl_data = {
-            **syl,
-            "detected_tone": res["detected_tone"],
-            "tone_correct": res["tone_correct"],
-            "score": res["score"],
-            "feedback": res["feedback"],
-            "contour": res["contour"]
-        }
-        evaluated_syllables.append(syl_data)
+    # 5. Syllable scoring (acoustic multi-cue segmentation first, refined if ASR provides word timestamps)
+    evaluated_syllables = _score_syllables_with_hints(None)
 
     # 6. Assemble assessment report (Hybrid Cloud AI or Local Chao 5-Scale when Cloud disabled)
     hybrid_report = assess_with_azure_hybrid(
@@ -146,7 +166,8 @@ def _evaluate_reading_sync(audio_bytes: bytes, text: str, pinyin_str: str) -> JS
         target_text=text,
         target_pinyin=pinyin_str,
         evaluated_syllables=evaluated_syllables,
-        audio_meta=quality
+        audio_meta=quality,
+        resegment_fn=_score_syllables_with_hints,
     )
     if hybrid_report is not None:
         return JSONResponse(status_code=200, content=hybrid_report)

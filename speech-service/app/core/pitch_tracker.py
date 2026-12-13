@@ -1,7 +1,7 @@
 import math
 import numpy as np
 from scipy import signal
-from typing import List, Tuple, Dict, Any
+from typing import List, Tuple, Dict, Any, Optional
 
 FRAME_SIZE_SEC = 0.040   # 40ms window for YIN stability down to 75Hz
 HOP_SIZE_SEC = 0.010     # 10ms hop
@@ -117,6 +117,26 @@ def extract_f0_contour(pcm: np.ndarray, sr: int = 16000) -> Tuple[np.ndarray, np
                 voiced[i] = False
                 f0[i] = 0.0
 
+    # Suppress isolated subharmonic / octave-jump outliers (> 6.5 st jump relative to local voiced median)
+    voiced_idx = np.where(voiced)[0]
+    if len(voiced_idx) >= 4:
+        clean_f0 = f0.copy()
+        for k, idx in enumerate(voiced_idx):
+            lo = max(0, k - 2)
+            hi = min(len(voiced_idx), k + 3)
+            neighbors = [f0[voiced_idx[m]] for m in range(lo, hi) if m != k and f0[voiced_idx[m]] > 0]
+            if len(neighbors) >= 2:
+                med = float(np.median(neighbors))
+                st_diff = abs(12.0 * math.log2(max(1e-6, f0[idx]) / max(1e-6, med)))
+                if st_diff > 6.5:
+                    # Drop edge creaky subharmonic; interpolate interior isolated glitch
+                    if k <= 1 or k >= len(voiced_idx) - 2:
+                        voiced[idx] = False
+                        clean_f0[idx] = 0.0
+                    else:
+                        clean_f0[idx] = med
+        f0 = clean_f0
+
     return times, f0, voiced
 
 def normalize_to_chao_scale(f0: np.ndarray, voiced: np.ndarray) -> np.ndarray:
@@ -146,111 +166,196 @@ def normalize_to_chao_scale(f0: np.ndarray, voiced: np.ndarray) -> np.ndarray:
     chao[voiced] = norm_st
     return chao
 
-def segment_and_interpolate_syllables(chao: np.ndarray, voiced: np.ndarray, num_syllables: int, points_per_syl: int = 20) -> List[np.ndarray]:
+def _compute_smoothed_frame_rms(pcm: Optional[np.ndarray], sr: int, num_frames: int) -> Optional[np.ndarray]:
+    if pcm is None or len(pcm) == 0 or num_frames <= 0:
+        return None
+    frame_len = int(FRAME_SIZE_SEC * sr)
+    hop_len = int(HOP_SIZE_SEC * sr)
+    rms = np.zeros(num_frames, dtype=np.float32)
+    for i in range(num_frames):
+        start = i * hop_len
+        seg = pcm[start:start + frame_len]
+        if len(seg) > 0:
+            rms[i] = float(np.sqrt(np.mean(seg ** 2)))
+    if num_frames >= 3:
+        kernel = np.array([0.25, 0.5, 0.25], dtype=np.float32)
+        rms = np.convolve(rms, kernel, mode='same')
+    return rms
+
+
+def _interp_contour(vals: np.ndarray, points_per_syl: int, default_val: float = 3.0) -> np.ndarray:
+    if len(vals) == 0:
+        return np.full(points_per_syl, default_val, dtype=np.float32)
+    if len(vals) == 1:
+        return np.full(points_per_syl, float(vals[0]), dtype=np.float32)
+    x_old = np.linspace(0, 1, len(vals))
+    x_new = np.linspace(0, 1, points_per_syl)
+    return np.interp(x_new, x_old, vals).astype(np.float32)
+
+
+def _find_syllable_spans(
+    chao: np.ndarray,
+    voiced: np.ndarray,
+    num_syllables: int,
+    pcm: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    word_hints: Optional[List[Tuple[float, float]]] = None,
+) -> List[Tuple[int, int]]:
     """
-    Divides the voiced speech contour among syllables respecting pauses/unvoiced boundaries
-    and energy transitions, then interpolates each syllable to points_per_syl.
+    Determines frame index spans [(start, end_inclusive), ...] for num_syllables using:
+    1) ASR word timestamps (when matching num_syllables and containing voiced frames)
+    2) Voiced islands separated by unvoiced consonant/silence gaps
+    3) Smoothed RMS energy valleys (or unvoiced gaps) inside nominal boundaries.
     """
     voiced_indices = np.where(voiced)[0]
     if len(voiced_indices) == 0:
-        return [np.full(points_per_syl, 3.0, dtype=np.float32) for _ in range(num_syllables)]
-        
-    start_idx = voiced_indices[0]
-    end_idx = voiced_indices[-1]
-    
+        return [(0, max(0, len(voiced) - 1)) for _ in range(num_syllables)]
+
+    start_idx = int(voiced_indices[0])
+    end_idx = int(voiced_indices[-1])
+
     if num_syllables <= 1:
-        valid_vals = chao[voiced_indices]
-        if len(valid_vals) < 2:
-            val = float(valid_vals[0]) if len(valid_vals) > 0 else 3.0
-            return [np.full(points_per_syl, val, dtype=np.float32)]
-        x_old = np.linspace(0, 1, len(valid_vals))
-        x_new = np.linspace(0, 1, points_per_syl)
-        return [np.interp(x_new, x_old, valid_vals).astype(np.float32)]
-        
-    # Multi-syllable segmentation with VAD / unvoiced gap detection
-    # Step 1: Detect voiced islands separated by silence or unvoiced gaps
+        return [(start_idx, end_idx)]
+
+    rms = _compute_smoothed_frame_rms(pcm, sr, len(voiced))
+
+    # 1. ASR word timestamp boundaries (if cleanly segmented into exact syllable count)
+    if word_hints and len(word_hints) == num_syllables:
+        hint_spans: List[Tuple[int, int]] = []
+        valid_hints = True
+        for b_idx in range(num_syllables):
+            s_sec, e_sec = word_hints[b_idx]
+            f_s = max(start_idx, int(round(s_sec / HOP_SIZE_SEC)))
+            f_e = min(end_idx, int(round(e_sec / HOP_SIZE_SEC)))
+            if b_idx == 0:
+                f_s = start_idx
+            if b_idx == num_syllables - 1:
+                f_e = end_idx
+            if f_e < f_s or int(np.sum(voiced[f_s:f_e + 1])) < 2:
+                valid_hints = False
+                break
+            hint_spans.append((f_s, f_e))
+        if valid_hints:
+            # Snap interior boundaries to nearest unvoiced frame or RMS valley within +-3 frames (30ms)
+            refined: List[Tuple[int, int]] = []
+            prev_s = start_idx
+            for b_idx in range(num_syllables - 1):
+                nom = hint_spans[b_idx][1]
+                w_lo = max(prev_s + 2, nom - 3)
+                w_hi = min(end_idx - 2, nom + 3)
+                best_split = nom
+                if w_hi >= w_lo:
+                    uv = [idx for idx in range(w_lo, w_hi + 1) if not voiced[idx]]
+                    if uv:
+                        best_split = uv[len(uv) // 2]
+                    elif rms is not None:
+                        best_split = w_lo + int(np.argmin(rms[w_lo:w_hi + 1]))
+                refined.append((prev_s, best_split))
+                prev_s = best_split + 1
+            refined.append((prev_s, end_idx))
+            if all(int(np.sum(voiced[a:b + 1])) >= 2 for a, b in refined):
+                return refined
+
+    # 2. Detect voiced islands separated by silence or unvoiced consonant gaps
     islands = []
     current_island = []
     for idx in voiced_indices:
+        idx_i = int(idx)
         if not current_island:
-            current_island.append(idx)
+            current_island.append(idx_i)
+        elif idx_i - current_island[-1] <= 2:
+            current_island.append(idx_i)
         else:
-            # If gap between voiced frames is small (<= 3 frames, ~30ms micro-dropout), group together
-            if idx - current_island[-1] <= 3:
-                current_island.append(idx)
-            else:
-                islands.append((current_island[0], current_island[-1]))
-                current_island = [idx]
+            islands.append((current_island[0], current_island[-1]))
+            current_island = [idx_i]
     if current_island:
         islands.append((current_island[0], current_island[-1]))
-        
-    # Filter out very short noise blips (< 3 frames)
+
     significant_islands = [isl for isl in islands if (isl[1] - isl[0] + 1) >= 3]
     if not significant_islands:
         significant_islands = islands
 
-    # If we have at least num_syllables significant voiced islands, pick the top longest ones:
     if len(significant_islands) >= num_syllables:
-        # Pick top num_syllables largest islands by duration to filter out extraneous mic clicks
         top_islands = sorted(significant_islands, key=lambda isl: isl[1] - isl[0] + 1, reverse=True)[:num_syllables]
-        # Sort chronologically by start frame
-        top_islands = sorted(top_islands, key=lambda isl: isl[0])
-        syllable_contours = []
-        for isl_start, isl_end in top_islands:
-            valid_vals = chao[isl_start:isl_end + 1][voiced[isl_start:isl_end + 1]]
-            if len(valid_vals) < 2:
-                v = float(valid_vals[0]) if len(valid_vals) > 0 else 3.0
-                syllable_contours.append(np.full(points_per_syl, v, dtype=np.float32))
-            else:
-                x_old = np.linspace(0, 1, len(valid_vals))
-                x_new = np.linspace(0, 1, points_per_syl)
-                syllable_contours.append(np.interp(x_new, x_old, valid_vals).astype(np.float32))
-        return syllable_contours
+        return sorted(top_islands, key=lambda isl: isl[0])
 
-    # Otherwise (e.g. continuous legato voicing with fewer islands than syllables),
-    # split based on unvoiced gaps or pitch valleys nearest nominal boundaries
+    # 3. Continuous legato speech: split via unvoiced gaps or smoothed RMS energy valleys (never argmin(chao))
     total_len = end_idx - start_idx + 1
     split_indices = []
-    
     for b in range(1, num_syllables):
         nominal = int(start_idx + b * (total_len / float(num_syllables)))
         search_radius = max(3, int(total_len * 0.25 / float(num_syllables)))
-        w_start = max(start_idx, nominal - search_radius)
-        w_end = min(end_idx, nominal + search_radius)
-        
-        # Look for unvoiced gap in the window
+        w_start = max(start_idx + 2, nominal - search_radius)
+        w_end = min(end_idx - 2, nominal + search_radius)
+
         unvoiced_in_window = [idx for idx in range(w_start, w_end + 1) if not voiced[idx]]
         if unvoiced_in_window:
             best_split = unvoiced_in_window[len(unvoiced_in_window) // 2]
+        elif rms is not None and w_end >= w_start:
+            best_split = w_start + int(np.argmin(rms[w_start:w_end + 1]))
         else:
-            # Fallback to local pitch minimum / dip in the window
-            sub_window = chao[w_start:w_end + 1]
-            if len(sub_window) > 0:
-                best_split = w_start + int(np.argmin(sub_window))
-            else:
-                best_split = nominal
+            best_split = nominal
         split_indices.append(best_split)
-        
+
     boundaries = [start_idx] + split_indices + [end_idx + 1]
-    syllable_contours = []
-    
-    for i in range(num_syllables):
-        s_start = boundaries[i]
-        s_end = boundaries[i + 1]
-        
-        segment_mask = voiced[s_start:s_end]
-        valid_vals = chao[s_start:s_end][segment_mask]
-        
-        if len(valid_vals) == 0:
-            all_valid = chao[voiced]
-            fallback_val = float(np.mean(all_valid)) if len(all_valid) > 0 else 3.0
-            syllable_contours.append(np.full(points_per_syl, fallback_val, dtype=np.float32))
-        elif len(valid_vals) == 1:
-            syllable_contours.append(np.full(points_per_syl, float(valid_vals[0]), dtype=np.float32))
+    return [(boundaries[i], max(boundaries[i], boundaries[i + 1] - 1)) for i in range(num_syllables)]
+
+
+def segment_syllable_pitch_bundles(
+    f0: np.ndarray,
+    chao: np.ndarray,
+    voiced: np.ndarray,
+    num_syllables: int,
+    points_per_syl: int = 20,
+    pcm: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    word_hints: Optional[List[Tuple[float, float]]] = None,
+) -> Tuple[List[np.ndarray], List[np.ndarray], List[float]]:
+    """
+    Returns (chao_contours, semitone_contours, voiced_durations_sec) per syllable.
+    Semitones are referenced to the utterance voiced median so local slopes and valleys
+    preserve exact physical Hz proportions regardless of Chao register compression.
+    """
+    spans = _find_syllable_spans(chao, voiced, num_syllables, pcm=pcm, sr=sr, word_hints=word_hints)
+    voiced_f0 = f0[voiced]
+    ref_hz = float(np.median(voiced_f0)) if len(voiced_f0) > 0 else 150.0
+
+    chao_contours: List[np.ndarray] = []
+    st_contours: List[np.ndarray] = []
+    durations_sec: List[float] = []
+
+    all_chao = chao[voiced]
+    fallback_chao = float(np.mean(all_chao)) if len(all_chao) > 0 else 3.0
+
+    for a, b in spans:
+        seg_mask = voiced[a:b + 1]
+        valid_chao = chao[a:b + 1][seg_mask]
+        valid_f0 = f0[a:b + 1][seg_mask]
+        durations_sec.append(float(len(valid_f0)) * HOP_SIZE_SEC)
+        chao_contours.append(_interp_contour(valid_chao, points_per_syl, default_val=fallback_chao))
+        if len(valid_f0) > 0:
+            st_vals = 12.0 * np.log2(np.maximum(1.0, valid_f0) / max(1.0, ref_hz))
+            st_contours.append(_interp_contour(st_vals.astype(np.float32), points_per_syl, default_val=0.0))
         else:
-            x_old = np.linspace(0, 1, len(valid_vals))
-            x_new = np.linspace(0, 1, points_per_syl)
-            interpolated = np.interp(x_new, x_old, valid_vals).astype(np.float32)
-            syllable_contours.append(interpolated)
-            
-    return syllable_contours
+            st_contours.append(np.zeros(points_per_syl, dtype=np.float32))
+
+    return chao_contours, st_contours, durations_sec
+
+
+def segment_and_interpolate_syllables(
+    chao: np.ndarray,
+    voiced: np.ndarray,
+    num_syllables: int,
+    points_per_syl: int = 20,
+    pcm: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    word_hints: Optional[List[Tuple[float, float]]] = None,
+) -> List[np.ndarray]:
+    """
+    Divides the voiced speech contour among syllables respecting word hints,
+    unvoiced boundaries, and smoothed RMS energy valleys, then interpolates each to points_per_syl.
+    """
+    spans = _find_syllable_spans(chao, voiced, num_syllables, pcm=pcm, sr=sr, word_hints=word_hints)
+    all_chao = chao[voiced]
+    fallback_chao = float(np.mean(all_chao)) if len(all_chao) > 0 else 3.0
+    return [_interp_contour(chao[a:b + 1][voiced[a:b + 1]], points_per_syl, default_val=fallback_chao) for a, b in spans]

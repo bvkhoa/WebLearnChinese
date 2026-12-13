@@ -320,6 +320,10 @@ def score_final_similarity(
     if tf == rf or t_fin == r_fin:
         return float(np.clip(84.0 + 14.0 * acoustic_conf, 84.0, 98.0))
 
+    # Retroflex vowel 'er' ([ɑɻ]) shares nuclear vowel articulation with open 'a'/'e'
+    if (tf == "er" and rf in ("a", "e")) or (rf == "er" and tf in ("a", "e")):
+        return float(np.clip(70.0 + 10.0 * acoustic_conf, 70.0, 80.0))
+
     # Check high-similarity final groups (nasal pairs an/ang, en/eng, in/ing, etc.)
     for grp in _HIGH_SIM_FINAL_GROUPS:
         if (tf in grp or t_fin in grp) and (rf in grp or r_fin in grp):
@@ -340,6 +344,40 @@ def score_final_similarity(
         return float(np.clip(48.0 + 10.0 * acoustic_conf, 45.0, 58.0))
 
     return float(np.clip(10.0 + 8.0 * acoustic_conf, 8.0, 20.0))
+
+
+_DIGIT_TO_HANZI = {
+    "0": "零", "1": "一", "2": "二", "3": "三", "4": "四",
+    "5": "五", "6": "六", "7": "七", "8": "八", "9": "九", "10": "十",
+}
+
+
+def prepare_asr_wav_and_offset(
+    pcm: np.ndarray,
+    sr: int = 16000,
+    pad_silence_sec: float = 0.20
+) -> Tuple[bytes, float]:
+    """
+    Trims excess leading/trailing silence (> 40ms) from PCM audio before adding fixed padding
+    so Whisper never receives seconds of dead air on short isolated syllables.
+    Returns (wav_bytes, offset_sec) where t_original = t_asr - offset_sec.
+    """
+    if len(pcm) == 0 or sr <= 0:
+        return pcm_to_wav_16k_bytes(pcm, sr, pad_silence_sec=pad_silence_sec), float(pad_silence_sec)
+
+    active_idx = np.where(np.abs(pcm) >= 0.015)[0]
+    if len(active_idx) > 0:
+        margin = int(0.040 * sr)
+        trim_start = max(0, int(active_idx[0]) - margin)
+        trim_end = min(len(pcm), int(active_idx[-1]) + 1 + margin)
+        trimmed = pcm[trim_start:trim_end]
+    else:
+        trim_start = 0
+        trimmed = pcm
+
+    wav_bytes = pcm_to_wav_16k_bytes(trimmed, sr, pad_silence_sec=pad_silence_sec)
+    offset_sec = float(pad_silence_sec) - (float(trim_start) / float(sr))
+    return wav_bytes, offset_sec
 
 
 def pcm_to_wav_16k_bytes(pcm: np.ndarray, sr: int = 16000, pad_silence_sec: float = 0.22) -> bytes:
@@ -468,92 +506,130 @@ def call_groq_whisper_pronunciation_api(
     target_text: str,
     evaluated_syllables: List[Dict[str, Any]],
     api_key: str,
-    timeout_sec: Optional[float] = None
+    timeout_sec: Optional[float] = None,
+    asr_offset_sec: float = 0.0
 ) -> Optional[Dict[str, Any]]:
     """
-    Calls Groq Cloud Whisper Large-v3 Turbo API and performs Mandarin Articulatory Phoneme Alignment
-    (Initials & Finals GOP estimation), returning an Azure-compatible NBest assessment structure.
+    Calls Groq Cloud Whisper Large-v3 API (falling back to whisper-large-v3-turbo on transient error)
+    and performs Mandarin Articulatory Phoneme Alignment (Initials & Finals GOP estimation),
+    returning an Azure-compatible NBest assessment structure.
     """
     effective_timeout = float(timeout_sec) if timeout_sec is not None else _get_cloud_timeout_sec()
     url = "https://api.groq.com/openai/v1/audio/transcriptions"
-    boundary = f"----WebLearnBoundary{uuid.uuid4().hex}"
+    primary_model = (os.getenv("GROQ_WHISPER_MODEL") or "whisper-large-v3").strip()
+    models_to_try = [primary_model]
+    if primary_model != "whisper-large-v3-turbo":
+        models_to_try.append("whisper-large-v3-turbo")
 
-    parts: List[bytes] = []
+    groq_json: Optional[Dict[str, Any]] = None
+    for idx_m, model_name in enumerate(models_to_try):
+        boundary = f"----WebLearnBoundary{uuid.uuid4().hex}"
+        parts: List[bytes] = []
 
-    def _add_field(name: str, value: str):
+        def _add_field(name: str, value: str):
+            parts.append(f"--{boundary}\r\n".encode("utf-8"))
+            parts.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+            parts.append(f"{value}\r\n".encode("utf-8"))
+
         parts.append(f"--{boundary}\r\n".encode("utf-8"))
-        parts.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
-        parts.append(f"{value}\r\n".encode("utf-8"))
+        parts.append(
+            b'Content-Disposition: form-data; name="file"; filename="reading.wav"\r\n'
+            b"Content-Type: audio/wav\r\n\r\n"
+        )
+        parts.append(wav_bytes)
+        parts.append(b"\r\n")
 
-    # Add audio file part
-    parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    parts.append(
-        b'Content-Disposition: form-data; name="file"; filename="reading.wav"\r\n'
-        b"Content-Type: audio/wav\r\n\r\n"
-    )
-    parts.append(wav_bytes)
-    parts.append(b"\r\n")
+        _add_field("model", model_name)
+        _add_field("language", "zh")
+        _add_field("prompt", "请用简体中文记录朗读的汉字或词语。")
+        _add_field("response_format", "verbose_json")
+        _add_field("timestamp_granularities[]", "word")
+        _add_field("timestamp_granularities[]", "segment")
+        _add_field("temperature", "0")
 
-    _add_field("model", "whisper-large-v3-turbo")
-    _add_field("language", "zh")
-    _add_field("prompt", "简体中文普通话词汇朗读：")
-    _add_field("response_format", "verbose_json")
-    _add_field("temperature", "0")
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body_bytes = b"".join(parts)
 
-    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-    body_bytes = b"".join(parts)
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+            "User-Agent": "WebLearnChinese-SpeechEngine/1.0"
+        }
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": f"multipart/form-data; boundary={boundary}",
-        "Accept": "application/json",
-        "User-Agent": "WebLearnChinese-SpeechEngine/1.0"
-    }
-
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=effective_timeout) as response:
-            status_code = response.getcode()
-            raw_body = response.read().decode("utf-8", errors="replace")
-            if status_code != 200 or not raw_body:
-                logger.warning(f"Groq Whisper API returned non-200 status {status_code}: {raw_body[:200]}")
-                return None
-            groq_json = json.loads(raw_body)
-    except urllib.error.HTTPError as http_err:
-        err_body = ""
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
         try:
-            err_body = http_err.read().decode("utf-8", errors="replace")[:200]
-        except Exception:
-            pass
-        logger.warning(f"Groq Whisper API HTTPError {http_err.code} ({http_err.reason}): {err_body}")
-        return None
-    except Exception as exc:
-        logger.warning(f"Groq Whisper API call failed ({exc}); returning None.")
+            with urllib.request.urlopen(req, timeout=effective_timeout) as response:
+                status_code = response.getcode()
+                raw_body = response.read().decode("utf-8", errors="replace")
+                if status_code == 200 and raw_body:
+                    groq_json = json.loads(raw_body)
+                    break
+                logger.warning(f"Groq Whisper ({model_name}) returned non-200 status {status_code}: {raw_body[:200]}")
+        except urllib.error.HTTPError as http_err:
+            err_body = ""
+            try:
+                err_body = http_err.read().decode("utf-8", errors="replace")[:200]
+            except Exception:
+                pass
+            logger.warning(f"Groq Whisper ({model_name}) HTTPError {http_err.code} ({http_err.reason}): {err_body}")
+            if http_err.code not in (429, 500, 502, 503, 504) or idx_m == len(models_to_try) - 1:
+                return None
+        except Exception as exc:
+            logger.warning(f"Groq Whisper ({model_name}) call failed ({exc}).")
+            if idx_m == len(models_to_try) - 1:
+                return None
+
+    if not groq_json:
         return None
 
     raw_text = str(groq_json.get("text") or "").strip()
     # Strip prompt prefix if echoed by Whisper
-    for prefix in ("简体中文普通话词汇朗读：", "简体中文普通话词汇朗读:", "普通话词汇朗读："):
+    for prefix in (
+        "请用简体中文记录朗读的汉字或词语。",
+        "请用简体中文记录朗读的汉字或词语",
+        "简体中文普通话词汇朗读：",
+        "简体中文普通话词汇朗读:",
+        "普通话词汇朗读：",
+    ):
         if raw_text.startswith(prefix):
             raw_text = raw_text[len(prefix):].strip()
 
-    clean_rec = "".join(c for c in raw_text if "\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf")
+    target_clean_text = "".join(s.get("hanzi", "") for s in evaluated_syllables) or target_text
+
+    # Convert Arabic digits emitted by Whisper (e.g. '1.', '10') into Chinese numerals when target contains numerals
+    norm_text = raw_text
+    if any(ch in target_clean_text for ch in "零一二三四五六七八九十"):
+        norm_text = re.sub(r"\b10\b", "十", norm_text)
+        norm_text = re.sub(r"[0-9]", lambda m: _DIGIT_TO_HANZI.get(m.group(0), m.group(0)), norm_text)
+
+    clean_rec = "".join(c for c in norm_text if "\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf")
 
     segments = groq_json.get("segments") or []
     if segments:
         avg_logprob = float(np.mean([float(s.get("avg_logprob", -0.30)) for s in segments]))
         no_speech = float(np.mean([float(s.get("no_speech_prob", 0.08)) for s in segments]))
         # Smooth acoustic confidence so slight beginner hesitation isn't over-penalized
-        acoustic_conf = float(np.clip(math.exp(max(avg_logprob, -0.80)) * (1.0 - 0.35 * no_speech), 0.45, 0.98))
+        acoustic_conf = float(np.clip(math.exp(max(avg_logprob, -0.85)) * (1.0 - 0.35 * no_speech), 0.45, 0.98))
     else:
         avg_logprob = -0.30
         no_speech = 0.08
         acoustic_conf = 0.85
 
-    target_clean_text = "".join(s.get("hanzi", "") for s in evaluated_syllables) or target_text
+    # Extract word timestamps mapped back to original PCM timeline
+    raw_words_ts = groq_json.get("words") or []
+    word_hints: List[Tuple[float, float]] = []
+    for rw in raw_words_ts:
+        w_str = "".join(c for c in str(rw.get("word") or "") if "\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf")
+        if len(w_str) == 1 and rw.get("start") is not None and rw.get("end") is not None:
+            s_t = max(0.0, float(rw["start"]) - asr_offset_sec)
+            e_t = max(s_t + 0.02, float(rw["end"]) - asr_offset_sec)
+            word_hints.append((s_t, e_t))
 
     # 1. Reject gibberish / non-Chinese speech / Whisper background hallucinations
-    if not clean_rec or no_speech > 0.72 or avg_logprob < -1.35:
+    # Isolated 1-syllable words naturally exhibit lower Whisper logprob due to homophone ambiguity
+    logprob_floor = -2.10 if len(evaluated_syllables) <= 1 else -1.65
+    if not clean_rec or no_speech > 0.72 or avg_logprob < logprob_floor:
         display_str = raw_text.strip(" 。，！？、.!?,;；：:") or "(Không nhận diện được tiếng Trung)"
         return _build_gibberish_nbest_payload(evaluated_syllables, display_str)
 
@@ -584,33 +660,37 @@ def call_groq_whisper_pronunciation_api(
         rec_tokens.append((r_clean, r_tone))
 
     def _eval_pair(syl: Dict[str, Any], cand_clean: str, cand_tone: int) -> Tuple[float, float, float, bool]:
-        t_clean = syl.get("clean_pinyin", "")
-        t_tone = syl.get("target_tone", 5)
-        t_ini, t_fin = split_pinyin_initial_final(t_clean)
+        variants = syl.get("alt_clean_pinyins") or [syl.get("clean_pinyin", "")]
         r_ini, r_fin = split_pinyin_initial_final(cand_clean)
-        cand_fin_s = score_final_similarity(t_ini, t_fin, r_ini, r_fin, acoustic_conf)
-        has_extra_initial = False
-        if t_ini:
-            cand_init_s = score_initial_similarity(t_ini, r_ini, acoustic_conf)
-            cand_w_acc = 0.45 * cand_init_s + 0.55 * cand_fin_s
-        elif r_ini not in ("", "y", "w"):
-            # Target is zero-initial, but speaker inserted an extraneous consonant initial
-            has_extra_initial = True
-            cand_init_s = score_initial_similarity("", r_ini, acoustic_conf)
-            cand_w_acc = min(0.45 * cand_init_s + 0.55 * cand_fin_s, 48.0)
-        else:
-            cand_init_s = cand_fin_s
-            cand_w_acc = cand_fin_s
+        best_res: Optional[Tuple[float, float, float, bool]] = None
 
-        if cand_init_s < 35.0 and t_ini:
-            cand_w_acc = min(cand_w_acc, 48.0)
+        for t_clean in variants:
+            t_ini, t_fin = split_pinyin_initial_final(t_clean)
+            cand_fin_s = score_final_similarity(t_ini, t_fin, r_ini, r_fin, acoustic_conf)
+            has_extra_initial = False
+            if t_ini:
+                cand_init_s = score_initial_similarity(t_ini, r_ini, acoustic_conf)
+                cand_w_acc = 0.45 * cand_init_s + 0.55 * cand_fin_s
+            elif r_ini not in ("", "y", "w"):
+                has_extra_initial = True
+                cand_init_s = score_initial_similarity("", r_ini, acoustic_conf)
+                cand_w_acc = min(0.45 * cand_init_s + 0.55 * cand_fin_s, 48.0)
+            else:
+                cand_init_s = cand_fin_s
+                cand_w_acc = cand_fin_s
 
-        if cand_init_s < 40.0 and cand_fin_s < 40.0:
-            cand_init_s = 10.0
-            cand_fin_s = 10.0
-            cand_w_acc = 10.0
+            if cand_init_s < 35.0 and t_ini:
+                cand_w_acc = min(cand_w_acc, 48.0)
 
-        return cand_w_acc, cand_init_s, cand_fin_s, has_extra_initial
+            if cand_init_s < 40.0 and cand_fin_s < 40.0:
+                cand_init_s = 10.0
+                cand_fin_s = 10.0
+                cand_w_acc = 10.0
+
+            if best_res is None or cand_w_acc > best_res[0]:
+                best_res = (cand_w_acc, cand_init_s, cand_fin_s, has_extra_initial)
+
+        return best_res if best_res is not None else (10.0, 10.0, 10.0, False)
 
     # Monotonic DP alignment (Needleman-Wunsch) penalizing omissions, insertions, and out-of-order swaps
     T = len(evaluated_syllables)
@@ -726,8 +806,11 @@ def call_groq_whisper_pronunciation_api(
     rec_exact_homophone = (
         len(rec_tokens) == len(evaluated_syllables)
         and all(
-            rec_tokens[i][0] == evaluated_syllables[i].get("clean_pinyin")
-            and rec_tokens[i][1] in (evaluated_syllables[i].get("target_tone"), evaluated_syllables[i].get("base_tone"))
+            rec_tokens[i][0] in (evaluated_syllables[i].get("alt_clean_pinyins") or [evaluated_syllables[i].get("clean_pinyin")])
+            and rec_tokens[i][1] in set(
+                (evaluated_syllables[i].get("alt_target_tones") or [])
+                + [evaluated_syllables[i].get("target_tone"), evaluated_syllables[i].get("base_tone")]
+            )
             for i in range(len(evaluated_syllables))
         )
     )
@@ -745,6 +828,7 @@ def call_groq_whisper_pronunciation_api(
                 "CompletenessScore": round(completeness, 1),
                 "PronScore": round(pron_score, 1),
                 "ExtraInsertionCount": extra_insertions,
+                "WordTimestamps": word_hints if len(word_hints) == len(evaluated_syllables) else [],
                 "Words": words_out
             }
         ]
@@ -756,7 +840,8 @@ def merge_azure_and_local_assessment(
     target_pinyin: str,
     evaluated_syllables: List[Dict[str, Any]],
     audio_meta: Dict[str, Any],
-    azure_data: Dict[str, Any]
+    azure_data: Dict[str, Any],
+    resegment_fn: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Fuses Cloud Neural Pronunciation Assessment (Phoneme Initials, Finals, Fluency, Completeness, ASR)
@@ -788,6 +873,13 @@ def merge_azure_and_local_assessment(
         }
 
     nbest = nbest_list[0]
+    word_timestamps = nbest.get("WordTimestamps") or []
+    if resegment_fn is not None and len(word_timestamps) == len(evaluated_syllables) and len(evaluated_syllables) > 1:
+        try:
+            evaluated_syllables = resegment_fn(word_timestamps)
+        except Exception as exc:
+            logger.debug(f"Could not resegment syllables with word timestamps: {exc}")
+
     raw_display = str(nbest.get("Display") or nbest.get("Lexical") or "").strip()
     cleaned_display = raw_display.strip(" 。，！？、.!?,;；：:")
     recognized_text = cleaned_display if cleaned_display else None
@@ -865,6 +957,7 @@ def merge_azure_and_local_assessment(
         if err_type == "Omission" or w_acc < 35.0:
             syl_copy["tone_correct"] = False
             local_tone_score = min(local_tone_score, w_acc)
+            syl_copy["feedback"] = "Chưa phát âm đúng âm tiết mục tiêu nên chưa chấm được thanh điệu."
 
         # Balanced 3-Dimension Syllable Score:
         # 30% Initial (Thanh mẫu) + 35% Final (Vận mẫu) + 35% Tone (Thanh điệu)
@@ -903,6 +996,16 @@ def merge_azure_and_local_assessment(
     # Only cap when the entire word is completely unrelated gibberish (accuracy_score < 35)
     if accuracy_score < 35.0 and completeness_score == 0.0:
         overall_score = min(overall_score, int(round(accuracy_score)))
+    elif enriched_syllables:
+        all_tones_ok = all(s["tone_correct"] for s in enriched_syllables)
+        if not all_tones_ok:
+            # Clear syllable pronunciation with mismatched tone -> beginner-friendly "Tốt thấp" [62..68],
+            # never Easy (>= 85) and never pushed into Again (< 45) if all syllables were clearly spoken
+            min_syl_acc = min(float(s.get("azure_accuracy", 0.0)) for s in enriched_syllables)
+            if min_syl_acc >= 75.0 and extra_insertions == 0:
+                overall_score = int(np.clip(overall_score, 62, 68))
+            elif min_syl_acc >= 55.0:
+                overall_score = min(overall_score, 68)
 
     # Determine Confidence
     if azure_conf >= 0.80 and audio_meta.get("snr_db", 15.0) >= 10.0:
@@ -1029,7 +1132,8 @@ def assess_with_azure_hybrid(
     target_text: str,
     target_pinyin: str,
     evaluated_syllables: List[Dict[str, Any]],
-    audio_meta: Dict[str, Any]
+    audio_meta: Dict[str, Any],
+    resegment_fn: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Entry point for Hybrid Cloud AI (Azure Speech or Groq Whisper Large-v3) + Local DSP assessment.
@@ -1042,15 +1146,17 @@ def assess_with_azure_hybrid(
         return None
 
     try:
-        wav_bytes = pcm_to_wav_16k_bytes(pcm, sr)
         if region_or_provider == "groq-cloud" or api_key.startswith("gsk_"):
+            wav_bytes, asr_offset = prepare_asr_wav_and_offset(pcm, sr, pad_silence_sec=0.20)
             cloud_json = call_groq_whisper_pronunciation_api(
                 wav_bytes=wav_bytes,
                 target_text=target_text,
                 evaluated_syllables=evaluated_syllables,
-                api_key=api_key
+                api_key=api_key,
+                asr_offset_sec=asr_offset,
             )
         else:
+            wav_bytes = pcm_to_wav_16k_bytes(pcm, sr)
             cloud_json = call_azure_pronunciation_api(
                 wav_bytes=wav_bytes,
                 target_text=target_text,
@@ -1069,7 +1175,8 @@ def assess_with_azure_hybrid(
             target_pinyin=target_pinyin,
             evaluated_syllables=evaluated_syllables,
             audio_meta=audio_meta,
-            azure_data=cloud_json
+            azure_data=cloud_json,
+            resegment_fn=resegment_fn,
         )
     except Exception as exc:
         logger.warning(f"Unexpected error in assess_with_azure_hybrid: {exc}")

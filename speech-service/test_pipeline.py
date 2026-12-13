@@ -464,6 +464,7 @@ def test_remediated_speech_invariants():
     import json
     import os
     import urllib.request
+    import json
     from unittest.mock import patch
     from app.core.evaluator import classify_detected_tone
     from app.core.azure_assessor import (
@@ -651,6 +652,70 @@ def test_remediated_speech_invariants():
 
     print("  [PASS] Azure/Groq polyphone, tone preservation, DP omission/insertion/swap, no fake tone override, engine_unavailable")
 
+
+def test_v2_calibration_and_slash_variants():
+    print("Testing Tone Engine V2 Calibration, Slash Variants, Digit Normalization & 'Tốt thấp' Cap...")
+    import json
+    from unittest.mock import patch
+    import urllib.request
+    from app.core.evaluator import classify_detected_tone
+    from app.core.azure_assessor import call_groq_whisper_pronunciation_api, merge_azure_and_local_assessment
+
+    # 1. Slash variant support: 谁 (shéi/shuí) and 匸 (xǐ/xì)
+    syl_shui = parse_target_syllables("谁", "shéi/shuí")
+    assert set(syl_shui[0].get("alt_clean_pinyins") or []) >= {"shei", "shui"}
+    syl_xi = parse_target_syllables("匸", "xǐ/xì")
+    assert set(syl_xi[0].get("alt_target_tones") or []) >= {3, 4}
+
+    res_xi_t4 = score_syllable(np.linspace(4.8, 1.5, 20, dtype=np.float32), syl_xi[0]["target_tone"], alt_target_tones=syl_xi[0].get("alt_target_tones"))
+    assert res_xi_t4["tone_correct"] is True and res_xi_t4["detected_tone"] == 4
+
+    # 2. Isolated Tone 3 (请 qǐng) with shallow Chao span (3.6..4.8) but clear semitone V-valley
+    c_qing = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [4.59, 4.0, 3.66, 3.67, 3.89, 4.25, 4.74]).astype(np.float32)
+    st_qing = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [1.2, 0.01, -0.67, -0.66, -0.21, 0.51, 1.48]).astype(np.float32)
+    assert classify_detected_tone(c_qing, target_tone=3, st_contour=st_qing, is_final_or_isolated=True) == 3
+
+    # 3. 4 + 5 coarticulated Tone 4 (谢谢) & 1 + 5 neutral tail (没关系 系)
+    c_xie1 = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [5.0, 4.97, 4.91, 4.81, 4.63, 4.38, 3.92]).astype(np.float32)
+    st_xie1 = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [2.5, 2.3, 2.0, 1.7, 1.2, 0.7, -0.1]).astype(np.float32)
+    c_xie2 = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [2.63, 2.33, 1.99, 1.53, 1.2, 1.0, 1.85]).astype(np.float32)
+    assert classify_detected_tone(c_xie1, target_tone=4, st_contour=st_xie1, is_final_or_isolated=False, next_tone=5, next_contour=c_xie2) == 4
+    assert classify_detected_tone(c_xie2, target_tone=5, is_final_or_isolated=True, prev_tone=4) == 5
+
+    c_xi_tail = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [2.93, 2.61, 2.15, 1.73, 1.38, 1.01, 1.0]).astype(np.float32)
+    assert classify_detected_tone(c_xi_tail, target_tone=5, is_final_or_isolated=True, prev_tone=1) == 5
+
+    # 4. Non-final Tone 2 with brief initial dip (没关系 没)
+    c_mei = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [1.53, 1.46, 1.11, 1.0, 1.16, 1.54, 1.68]).astype(np.float32)
+    st_mei = np.interp(np.linspace(0, 1, 20), np.linspace(0, 1, 7), [0.2, 0.0, -0.7, -1.0, -0.6, 0.2, 0.8]).astype(np.float32)
+    assert classify_detected_tone(c_mei, target_tone=2, st_contour=st_mei, is_final_or_isolated=False, next_tone=1) == 2
+
+    # 5. Groq digit normalization ('1.' -> '一') + 1-syllable logprob=-1.55 not rejected + 'Tốt thấp' [62..68] cap on wrong tone
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+        def getcode(self): return 200
+        def read(self): return self._data
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+
+    syl_yi = parse_target_syllables("一", "yī")
+    ev_yi = [{**syl_yi[0], "detected_tone": 1, "tone_correct": True, "score": 90, "contour": [4.6]*20}]
+    with patch.object(urllib.request, "urlopen", return_value=_FakeResp({"text": "1.", "segments": [{"avg_logprob": -1.55, "no_speech_prob": 0.0}]})):
+        c_yi = call_groq_whisper_pronunciation_api(b"RIFF0000", "一", ev_yi, "gsk_test")
+    m_yi = merge_azure_and_local_assessment("一", "yī", ev_yi, {"snr_db": 18.0}, c_yi)
+    assert m_yi["overallScore"] >= 80 and m_yi["recognizedText"] == "一", f"Digit '1.' failed for 一: {m_yi}"
+
+    syl_ma = parse_target_syllables("马", "mǎ")
+    ev_ma_wrong_tone = [{**syl_ma[0], "detected_tone": 1, "tone_correct": False, "score": 25, "contour": [4.6]*20}]
+    with patch.object(urllib.request, "urlopen", return_value=_FakeResp({"text": "妈", "segments": [{"avg_logprob": -0.2, "no_speech_prob": 0.0}]})):
+        c_ma = call_groq_whisper_pronunciation_api(b"RIFF0000", "马", ev_ma_wrong_tone, "gsk_test")
+    m_ma = merge_azure_and_local_assessment("马", "mǎ", ev_ma_wrong_tone, {"snr_db": 18.0}, c_ma)
+    assert 62 <= m_ma["overallScore"] <= 68, f"Expected beginner-friendly Tốt thấp [62..68], got {m_ma['overallScore']}"
+    assert m_ma["syllables"][0]["tone_correct"] is False
+    print("  [PASS] Tone Engine V2, slash variants, digit mapping, and 'Tốt thấp' [62..68] cap verified")
+
+
 if __name__ == "__main__":
     test_sandhi_rules()
     test_audio_gates()
@@ -663,4 +728,5 @@ if __name__ == "__main__":
     test_async_endpoint()
     test_azure_hybrid_assessor()
     test_remediated_speech_invariants()
+    test_v2_calibration_and_slash_variants()
     print("\nALL SPEECH ENGINE TESTS PASSED SUCCESSFULLY! ✓")

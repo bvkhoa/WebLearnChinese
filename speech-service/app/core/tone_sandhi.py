@@ -153,9 +153,9 @@ def parse_target_syllables(hanzi: str, expected_pinyin: str = "") -> List[Dict[s
     if '/' in hanzi_clean_str:
         hanzi_clean_str = hanzi_clean_str.split('/')[0].strip()
 
-    pinyin_clean_str = re.sub(r'\([^)]*\)|（[^）]*）', '', expected_pinyin).strip()
-    if '/' in pinyin_clean_str:
-        pinyin_clean_str = pinyin_clean_str.split('/')[0].strip()
+    pinyin_raw_clean = re.sub(r'\([^)]*\)|（[^）]*）', '', expected_pinyin).strip()
+    pinyin_variants = [v.strip() for v in pinyin_raw_clean.split('/') if v.strip()] if '/' in pinyin_raw_clean else ([pinyin_raw_clean] if pinyin_raw_clean else [])
+    pinyin_clean_str = pinyin_variants[0] if pinyin_variants else ""
 
     clean_hanzi = [c for c in hanzi_clean_str if '\u4e00' <= c <= '\u9fff' or '\u3400' <= c <= '\u4dbf']
     if not clean_hanzi:
@@ -179,18 +179,35 @@ def parse_target_syllables(hanzi: str, expected_pinyin: str = "") -> List[Dict[s
             pinyin_parts = [g[0] for g in generated]
         else:
             pinyin_parts = [g[0] for g in pinyin(clean_hanzi, style=Style.TONE)]
-        
+
+    # Collect alternative per-syllable readings from slash variants (e.g. 谁 shéi/shuí, 匸 xǐ/xì)
+    alt_parts_per_variant: List[List[str]] = []
+    for var_str in pinyin_variants[1:]:
+        v_parts = segment_pinyin_string(var_str, len(clean_hanzi), clean_hanzi)
+        if len(v_parts) == len(clean_hanzi):
+            alt_parts_per_variant.append(v_parts)
+
     syllables = []
     for i, char in enumerate(clean_hanzi):
         p_str = pinyin_parts[i] if i < len(pinyin_parts) else ""
         clean_syl, base_tone = extract_tone_from_pinyin_syllable(p_str)
+        alt_clean_pinyins = [clean_syl] if clean_syl else []
+        alt_tones = [base_tone]
+        for v_parts in alt_parts_per_variant:
+            ac_syl, ac_tone = extract_tone_from_pinyin_syllable(v_parts[i])
+            if ac_syl and ac_syl not in alt_clean_pinyins:
+                alt_clean_pinyins.append(ac_syl)
+            if ac_tone not in alt_tones:
+                alt_tones.append(ac_tone)
         syllables.append({
             "index": i,
             "hanzi": char,
             "raw_pinyin": p_str,
             "clean_pinyin": clean_syl,
+            "alt_clean_pinyins": alt_clean_pinyins,
             "base_tone": base_tone,
             "target_tone": base_tone,
+            "alt_target_tones": alt_tones,
             "sandhi_applied": False,
             "sandhi_note": "Giữ nguyên thanh điệu chuẩn"
         })
