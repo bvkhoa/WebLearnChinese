@@ -8,7 +8,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.core.audio_gate import decode_audio_to_mono_16k, inspect_audio_quality
+from app.core.audio_gate import decode_audio_to_mono_16k, inspect_audio_quality, normalize_pcm_for_analysis
 from app.core.tone_sandhi import parse_target_syllables
 from app.core.pitch_tracker import extract_f0_contour, normalize_to_chao_scale, segment_syllable_pitch_bundles
 from app.core.evaluator import score_syllable, generate_assessment_report
@@ -97,7 +97,10 @@ def _evaluate_reading_sync(audio_bytes: bytes, text: str, pinyin_str: str) -> JS
             }
         )
 
-    # 3. Tone Sandhi resolution
+    # 3. Auto-gain normalize quiet laptop/headset mics before F0 YIN & Cloud ASR
+    pcm = normalize_pcm_for_analysis(pcm)
+
+    # 4. Tone Sandhi resolution
     syllables = parse_target_syllables(text, pinyin_str)
     num_syllables = max(1, len(syllables))
 

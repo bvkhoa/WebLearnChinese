@@ -14677,8 +14677,17 @@ export class SrsReviewController {
           const analyser = audioCtx.createAnalyser();
           analyser.fftSize = 512;
           source.connect(analyser);
+          // Attach silent zero-gain sink so Chromium/Edge keep evaluating AnalyserNode frames
+          let silentGain = null;
+          if (typeof audioCtx.createGain === 'function' && audioCtx.destination) {
+            silentGain = audioCtx.createGain();
+            silentGain.gain.value = 0;
+            analyser.connect(silentGain);
+            silentGain.connect(audioCtx.destination);
+          }
           this.readingAudioContext = audioCtx;
           this.readingAnalyser = analyser;
+          this.readingSilentGain = silentGain;
           this.readingVadSuspended = (audioCtx.state === 'suspended');
 
           const buffer = new Float32Array(analyser.fftSize);
@@ -14697,11 +14706,11 @@ export class SrsReviewController {
               if (rms > this.readingPeakRms) {
                 this.readingPeakRms = rms;
               }
-              if (rms > 0.02) {
+              if (rms > 0.004) {
                 this.readingSpeechFrames++;
               }
             } catch (e) {}
-          }, 100);
+          }, 25);
         } catch (e) {
           this.readingVadSuspended = true;
           console.warn('[SRS Reading] Web Audio VAD setup note:', e);
@@ -14797,6 +14806,10 @@ export class SrsReviewController {
       clearInterval(this.readingVadInterval);
       this.readingVadInterval = null;
     }
+    if (this.readingSilentGain) {
+      try { this.readingSilentGain.disconnect(); } catch (e) {}
+      this.readingSilentGain = null;
+    }
     if (this.readingAudioContext) {
       try {
         if (this.readingAudioContext.state !== 'closed') {
@@ -14847,17 +14860,52 @@ export class SrsReviewController {
       return;
     }
 
-    // Client-side VAD check (skip only if browser AudioContext remained suspended and couldn't sample)
-    const vadNotSuspended = this.readingAudioContext ? this.readingAudioContext.state !== 'suspended' : !this.readingVadSuspended;
-    const vadActive = Boolean(vadNotSuspended && (this.readingAudioContext || typeof this.readingSpeechFrames === 'number' || (typeof this.readingPeakRms === 'number' && this.readingPeakRms >= 0)));
-    if (vadActive && (this.readingPeakRms || 0) < 0.015 && (this.readingSpeechFrames || 0) < 2) {
-      this.cleanUpReadingMedia();
-      this.showReadingError(
-        'Không phát hiện thấy tiếng nói',
-        'Bản ghi âm chỉ có khoảng lặng hoặc tiếng ồn nhỏ xung quanh. Hệ thống từ chối chấm điểm ảo.',
-        'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu vào micro.'
-      );
-      return;
+    // Client-side dead-mic safeguard: only verify deeper if live VAD missed signal,
+    // and only block locally when decoded PCM (or live VAD when WebAudio decode is unavailable) confirms pure dead-air (< 0.002 peak).
+    const livePeak = Number(this.readingPeakRms || 0);
+    const liveSpeechFrames = Number(this.readingSpeechFrames || 0);
+    if (!this.readingVadSuspended && livePeak < 0.002 && liveSpeechFrames < 1) {
+      const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+      let confirmedDeadMic = true;
+      if (AudioCtx && typeof audioBlob.arrayBuffer === 'function') {
+        confirmedDeadMic = false;
+        let verifyCtx = null;
+        try {
+          verifyCtx = new AudioCtx();
+          const rawBuf = await audioBlob.arrayBuffer();
+          const decoded = await verifyCtx.decodeAudioData(rawBuf);
+          let decodedPeak = 0;
+          for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+            const samples = decoded.getChannelData(ch);
+            for (let i = 0; i < samples.length; i++) {
+              const absVal = Math.abs(samples[i]);
+              if (absVal > decodedPeak) decodedPeak = absVal;
+              if (decodedPeak >= 0.002) break;
+            }
+            if (decodedPeak >= 0.002) break;
+          }
+          if (decodedPeak < 0.002) {
+            confirmedDeadMic = true;
+          }
+        } catch (e) {
+          // Format decode not supported in browser — defer cleanly to server audio_gate
+          confirmedDeadMic = false;
+        } finally {
+          if (verifyCtx && verifyCtx.state !== 'closed') {
+            try { await verifyCtx.close(); } catch (_) {}
+          }
+        }
+      }
+      if (requestToken !== this.readingSessionToken) return;
+      if (confirmedDeadMic) {
+        this.cleanUpReadingMedia();
+        this.showReadingError(
+          'Không phát hiện thấy tiếng nói',
+          'Bản ghi âm chỉ có khoảng lặng hoặc tiếng ồn nhỏ xung quanh. Hệ thống từ chối chấm điểm ảo.',
+          'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu vào micro.'
+        );
+        return;
+      }
     }
 
     // Retain blob for playback
@@ -15211,6 +15259,10 @@ export class SrsReviewController {
     if (this.readingVadInterval) {
       clearInterval(this.readingVadInterval);
       this.readingVadInterval = null;
+    }
+    if (this.readingSilentGain) {
+      try { this.readingSilentGain.disconnect(); } catch (e) {}
+      this.readingSilentGain = null;
     }
     if (this.readingAudioContext) {
       try {

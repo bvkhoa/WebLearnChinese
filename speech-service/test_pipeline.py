@@ -11,7 +11,7 @@ if hasattr(sys.stdout, 'reconfigure'):
         pass
 
 from app.core.tone_sandhi import parse_target_syllables
-from app.core.audio_gate import decode_audio_to_mono_16k, inspect_audio_quality
+from app.core.audio_gate import decode_audio_to_mono_16k, inspect_audio_quality, normalize_pcm_for_analysis
 from app.core.pitch_tracker import extract_f0_contour, normalize_to_chao_scale, segment_and_interpolate_syllables
 from app.core.evaluator import score_syllable, generate_assessment_report
 
@@ -76,6 +76,19 @@ def test_audio_gates():
     q = inspect_audio_quality(clipped_pcm, sr)
     assert not q["scorable"] and q["status"] == "not_scorable"
     print("  [PASS] Clipping rejected (> 2% clipping)")
+
+    # 5. Quiet short 1-syllable laptop mic utterance padded inside 3.2s clip must PASS + normalize cleanly
+    n_total = int(3.2 * sr)
+    quiet_short = np.random.normal(0, 0.0008, n_total).astype(np.float32)
+    t_syl = np.linspace(0, 0.24, int(0.24 * sr), endpoint=False)
+    syl_wave = (0.020 * np.sin(2 * np.pi * 190.0 * t_syl) + 0.012 * np.sin(2 * np.pi * 380.0 * t_syl)) * np.hanning(len(t_syl))
+    s_idx = int(1.3 * sr)
+    quiet_short[s_idx:s_idx + len(t_syl)] += syl_wave.astype(np.float32)
+    q_quiet = inspect_audio_quality(quiet_short, sr)
+    assert q_quiet["scorable"], f"Quiet short laptop mic recording wrongly rejected: {q_quiet}"
+    norm_quiet = normalize_pcm_for_analysis(quiet_short)
+    assert float(np.max(np.abs(norm_quiet))) >= 0.40, "Expected normalize_pcm_for_analysis to boost quiet voice"
+    print("  [PASS] Quiet short laptop mic utterance accepted & normalized cleanly")
 
 def test_audio_pipeline():
     print("Testing End-to-End Synthetic Speech Evaluation...")

@@ -611,7 +611,7 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
         readingErrorAdvice: makeEl('div'),
         btnReadingNext: makeEl('button')
       };
-      controller.readingPeakRms = 0.005; // Low energy silence
+      controller.readingPeakRms = 0.0005; // True background hiss / silence
       controller.readingSpeechFrames = 0; // No speech detected
 
       let assessCalled = false;
@@ -625,6 +625,27 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
       // Friendly pedagogical error state should be rendered
       assert.strictEqual(controller.dom.readingErrorTitle.textContent, 'Không phát hiện thấy tiếng nói');
       assert.strictEqual(controller.dom.readingStateError.classList.contains('d-none'), false);
+    });
+
+    test('handleRecordingFinished allows soft quiet laptop microphone speech (0.005 RMS) through to server', async () => {
+      const controller = new SrsReviewController();
+      controller.dom = {
+        readingStateError: makeEl('div'),
+        readingErrorTitle: makeEl('div'),
+        readingErrorMessage: makeEl('div'),
+        readingErrorAdvice: makeEl('div'),
+        btnReadingNext: makeEl('button')
+      };
+      controller.dom.readingStateError.classList.add('d-none');
+      controller.readingPeakRms = 0.005; // Quiet real laptop mic voice
+      controller.readingSpeechFrames = 0;
+      controller.sessionQueue = [];
+
+      const dummyBlob = { size: 4096, type: 'audio/webm' };
+      await controller.handleRecordingFinished(dummyBlob);
+
+      assert.strictEqual(controller.dom.readingStateError.classList.contains('d-none'), true);
+      assert.strictEqual(controller.currentUserAudioBlob, dummyBlob);
     });
 
     test('handleRecordingFinished rejects pure zero silence (muted microphone)', async () => {
