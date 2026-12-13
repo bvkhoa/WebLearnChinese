@@ -392,7 +392,7 @@ class ExcelParserServiceTests {
                 }
                 for (int r = 1; r <= dataRowCount; r++) {
                     Row row = sheet.createRow(r);
-                    row.createCell(0).setCellValue("字" + r);
+                    row.createCell(0).setCellValue(String.valueOf((char) (0x4E00 + r)));
                     row.createCell(1).setCellValue("zi" + r);
                     row.createCell(2).setCellValue("Tự" + r);
                     row.createCell(3).setCellValue("Chữ " + r);
