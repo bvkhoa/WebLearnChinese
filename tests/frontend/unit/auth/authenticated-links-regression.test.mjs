@@ -81,9 +81,9 @@ globalThis.document = {
 };
 globalThis.window = {
   location: {
-    origin: 'https://khoadzsieucapvippro.github.io',
+    origin: 'https://bvkhoa.github.io',
     pathname: '/WebLearnChinese/index.html',
-    href: 'https://khoadzsieucapvippro.github.io/WebLearnChinese/index.html'
+    href: 'https://bvkhoa.github.io/WebLearnChinese/index.html'
   },
   addEventListener() {},
   removeEventListener() {},
@@ -139,7 +139,7 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
       const profileLink = findElementByAttr(container, 'id', 'navProfileBtn');
       assert.ok(profileLink, 'Profile link must be present in navbar');
       assert.strictEqual(profileLink.getAttribute('href'), 'profile.html');
-      assert.ok(!profileLink.getAttribute('href').startsWith('https://khoadzsieucapvippro.github.io/profile.html'),
+      assert.ok(!profileLink.getAttribute('href').startsWith('https://bvkhoa.github.io/profile.html'),
         'Must NOT strip repository subpath /WebLearnChinese/');
 
       // Verify learning progress link (#navLearningProgressBtn) is immediately below #navProfileBtn
@@ -238,7 +238,7 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
         }
       });
       assert.strictEqual(lessonCardLink.getAttribute('href'), 'lesson-detail.html?id=1');
-      assert.ok(!lessonCardLink.getAttribute('href').startsWith('https://khoadzsieucapvippro.github.io/lesson-detail.html'),
+      assert.ok(!lessonCardLink.getAttribute('href').startsWith('https://bvkhoa.github.io/lesson-detail.html'),
         'Lesson detail link must NOT strip /WebLearnChinese/ subpath');
     });
   });
@@ -392,14 +392,14 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
   // 3. Internal Redirect Normalization & Project Base Path Resolution Contract
   // ---------------------------------------------------------------------------
   describe('Internal Redirect Normalization & Base Path Resolution Contract', () => {
-    const ghPagesBaseHref = 'https://khoadzsieucapvippro.github.io/WebLearnChinese/login.html';
+    const ghPagesBaseHref = 'https://bvkhoa.github.io/WebLearnChinese/login.html';
     const localBaseHref = 'http://localhost:3000/login.html';
 
     test('GitHub Pages base URL helper resolves app root directory', () => {
       const baseUrl = getAppBaseUrl(ghPagesBaseHref);
-      assert.strictEqual(baseUrl.origin, 'https://khoadzsieucapvippro.github.io');
+      assert.strictEqual(baseUrl.origin, 'https://bvkhoa.github.io');
       assert.strictEqual(baseUrl.pathname, '/WebLearnChinese/');
-      assert.strictEqual(baseUrl.href, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/');
+      assert.strictEqual(baseUrl.href, 'https://bvkhoa.github.io/WebLearnChinese/');
     });
 
     test('Localhost base URL helper resolves root directory', () => {
@@ -416,10 +416,10 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
 
       // Final resolved URL when assigned to window.location.href from login.html
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html');
       assert.notStrictEqual(
         resolved,
-        'https://khoadzsieucapvippro.github.io/WebLearnChinese/WebLearnChinese/vocabulary.html',
+        'https://bvkhoa.github.io/WebLearnChinese/WebLearnChinese/vocabulary.html',
         'CRITICAL: Project prefix /WebLearnChinese/ must NEVER be duplicated!'
       );
     });
@@ -431,7 +431,7 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
       const target = validateInternalRedirect(rawParam, ghPagesBaseHref);
       const resolved = new URL(target, ghPagesBaseHref).href;
 
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html');
       assert.ok(!resolved.includes('/WebLearnChinese/WebLearnChinese/'));
     });
 
@@ -439,28 +439,28 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
       const target = validateInternalRedirect('profile.html', ghPagesBaseHref);
       assert.strictEqual(target, 'profile.html');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/profile.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/profile.html');
     });
 
     test('Redirect to /profile.html (root-relative) from /WebLearnChinese/login.html is normalized into app base', () => {
       const target = validateInternalRedirect('/profile.html', ghPagesBaseHref);
       assert.strictEqual(target, 'profile.html');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/profile.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/profile.html');
     });
 
     test('Redirect to /WebLearnChinese/profile.html from /WebLearnChinese/login.html is normalized correctly', () => {
       const target = validateInternalRedirect('/WebLearnChinese/profile.html', ghPagesBaseHref);
       assert.strictEqual(target, 'profile.html');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/profile.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/profile.html');
     });
 
     test('Redirect with query and hash: /WebLearnChinese/vocabulary.html?keyword=test#result', () => {
       const target = validateInternalRedirect('/WebLearnChinese/vocabulary.html?keyword=test#result', ghPagesBaseHref);
       assert.strictEqual(target, 'vocabulary.html?keyword=test#result');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html?keyword=test#result');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html?keyword=test#result');
     });
 
     test('Admin page guard redirect parameter without leading slash is normalized without duplicate prefix', () => {
@@ -468,18 +468,18 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
       const target = validateInternalRedirect('WebLearnChinese/admin-accounts.html', ghPagesBaseHref);
       assert.strictEqual(target, 'admin-accounts.html');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/admin-accounts.html');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/admin-accounts.html');
       assert.ok(!resolved.includes('/WebLearnChinese/WebLearnChinese/'));
     });
 
     test('Full same-origin URL is normalized cleanly', () => {
       const target = validateInternalRedirect(
-        'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html?tab=due',
+        'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html?tab=due',
         ghPagesBaseHref
       );
       assert.strictEqual(target, 'vocabulary.html?tab=due');
       const resolved = new URL(target, ghPagesBaseHref).href;
-      assert.strictEqual(resolved, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html?tab=due');
+      assert.strictEqual(resolved, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html?tab=due');
     });
 
     test('Local / root deployment: does NOT add /WebLearnChinese/ to URL', () => {
@@ -524,7 +524,7 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
     });
 
     test('Multi-cycle navigation simulation (5 cycles back-and-forth) proves ZERO pathname accumulation', () => {
-      let currentHref = 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html';
+      let currentHref = 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html';
 
       for (let cycle = 1; cycle <= 5; cycle++) {
         // Step 1: Open notes modal which triggers promptLogin with current pathname
@@ -536,7 +536,7 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
         const loginUrl = new URL(`login.html?redirect=${encodeURIComponent(returnUrl)}`, currentHref).href;
         assert.strictEqual(
           loginUrl,
-          'https://khoadzsieucapvippro.github.io/WebLearnChinese/login.html?redirect=%2FWebLearnChinese%2Fvocabulary.html'
+          'https://bvkhoa.github.io/WebLearnChinese/login.html?redirect=%2FWebLearnChinese%2Fvocabulary.html'
         );
 
         // Step 3: Login form validates redirect and assigns window.location.href
@@ -546,17 +546,17 @@ describe('Regression: Authenticated Links, Relative Paths & Data Isolation', () 
 
         // Step 4: Browser navigates to resolved target
         currentHref = new URL(target, loginUrl).href;
-        assert.strictEqual(currentHref, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html');
+        assert.strictEqual(currentHref, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html');
 
         // Step 5: Navigate across navbar: profile -> lessons -> vocabulary
         currentHref = new URL('profile.html', currentHref).href;
-        assert.strictEqual(currentHref, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/profile.html');
+        assert.strictEqual(currentHref, 'https://bvkhoa.github.io/WebLearnChinese/profile.html');
 
         currentHref = new URL('lessons.html', currentHref).href;
-        assert.strictEqual(currentHref, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/lessons.html');
+        assert.strictEqual(currentHref, 'https://bvkhoa.github.io/WebLearnChinese/lessons.html');
 
         currentHref = new URL('vocabulary.html', currentHref).href;
-        assert.strictEqual(currentHref, 'https://khoadzsieucapvippro.github.io/WebLearnChinese/vocabulary.html');
+        assert.strictEqual(currentHref, 'https://bvkhoa.github.io/WebLearnChinese/vocabulary.html');
 
         // Invariant: Pathname MUST remain exactly '/WebLearnChinese/vocabulary.html'
         assert.strictEqual(new URL(currentHref).pathname, '/WebLearnChinese/vocabulary.html');

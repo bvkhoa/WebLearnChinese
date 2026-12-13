@@ -2,7 +2,7 @@ import { launchBrowser } from '../tests/frontend/utils/browser-runner.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE_URL = 'https://khoadzsieucapvippro.github.io/WebLearnChinese';
+const BASE_URL = 'https://bvkhoa.github.io/WebLearnChinese';
 const SCREENSHOT_DIR = path.resolve('tests/screenshots/live-user-journey');
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 

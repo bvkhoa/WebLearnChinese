@@ -8,7 +8,7 @@ const candidatePaths = [
 ];
 const executablePath = candidatePaths.find(p => fs.existsSync(p));
 
-const FRONTEND_URL = 'https://khoadzsieucapvippro.github.io/WebLearnChinese';
+const FRONTEND_URL = 'https://bvkhoa.github.io/WebLearnChinese';
 const SCREENSHOTS_DIR = path.resolve('tests/screenshots/hsk-detail-verification');
 
 if (!fs.existsSync(SCREENSHOTS_DIR)) {

@@ -28,7 +28,7 @@ Bộ từ vựng demo gồm các từ vựng hiện đại hoàn toàn mới (ch
 
 ### BƯỚC 1: Tác Giả (Creator) - Nhập bài học từ Excel & Tải MP3
 * **Tài khoản đăng nhập:** `creator@test.com` / Mật khẩu: `Password123!`
-* **Địa chỉ:** `http://localhost:3000/creator-import.html` (hoặc trên bản Online: `https://khoadzsieucapvippro.github.io/WebLearnChinese/login.html`)
+* **Địa chỉ:** `http://localhost:3000/creator-import.html` (hoặc trên bản Online: `https://bvkhoa.github.io/WebLearnChinese/login.html`)
 * **Thao tác trình bày:**
   1. Đăng nhập với vai trò **Tác Giả (Creator)**. Hệ thống tự động mở Không gian Tác giả.
   2. Chọn menu **"Nhập bài học từ Excel"**.

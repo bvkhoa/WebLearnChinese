@@ -398,7 +398,7 @@ flowchart TD
 - **E2E Blackbox Runner**: `node tests/e2e/runner.mjs --tier=all` (74/74 tests Tiers 1–4, 100% PASS trong ~0.76 giây).
 - **Responsive Layout**: Zero document-level horizontal overflow trên toàn bộ 24 trang HTML hiện hữu từ 360px đến 1920px.
 - **Môi trường Cloud Live**:
-  * GitHub Pages: `https://khoadzsieucapvippro.github.io/WebLearnChinese/srs-review.html` (HTTP 200, Module cache buster `?v=18`).
+  * GitHub Pages: `https://bvkhoa.github.io/WebLearnChinese/srs-review.html` (HTTP 200, Module cache buster `?v=18`).
   * Render Cloud Backend: `https://elearning-backend-pwyi.onrender.com` (Health status: UP, Single-Container unified).
   * TiDB Cloud Serverless: MySQL 8.0, Collation `utf8mb4_unicode_ci`, Nonclustered Primary Keys (Flyway V1..V34).
 

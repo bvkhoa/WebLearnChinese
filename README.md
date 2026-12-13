@@ -1,6 +1,6 @@
 # WebLearnChinese — Nền Tảng Học Bộ Thủ & Từ Vựng Tiếng Trung với SRS
 
-[![Live Demo on GitHub Pages](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2ea44f?style=for-the-badge&logo=github)](https://khoadzsieucapvippro.github.io/WebLearnChinese/)
+[![Live Demo on GitHub Pages](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-2ea44f?style=for-the-badge&logo=github)](https://bvkhoa.github.io/WebLearnChinese/)
 [![Frontend Tests](https://img.shields.io/badge/Frontend%20Tests-940%20PASS-brightgreen?style=for-the-badge)](docs/TESTING.md)
 [![E2E Tests](https://img.shields.io/badge/E2E%20Regression-74%2F74%20PASS-brightgreen?style=for-the-badge)](docs/TESTING.md)
 [![Database Migrations](https://img.shields.io/badge/Flyway-V1..V30-blue?style=for-the-badge)](docs/ARCHITECTURE.md)
@@ -11,7 +11,7 @@
 
 ## 🌟 Trải Nghiệm Trực Tiếp (Live Demo & Test Accounts)
 
-- **Đường link trải nghiệm 24/7**: [https://khoadzsieucapvippro.github.io/WebLearnChinese/](https://khoadzsieucapvippro.github.io/WebLearnChinese/)
+- **Đường link trải nghiệm 24/7**: [https://bvkhoa.github.io/WebLearnChinese/](https://bvkhoa.github.io/WebLearnChinese/)
 - Trực quan, chạy trực tiếp trên GitHub Pages với cơ chế **Smart Zero-Backend Fallback**, tải ngay trong 0 giây và không bao giờ lỗi kết nối.
 
 ### Bảng 4 Tài Khoản Kiểm Thử Mẫu (Mật khẩu chung: `Password@123`)
