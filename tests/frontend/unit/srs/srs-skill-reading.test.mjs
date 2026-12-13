@@ -1144,18 +1144,19 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
 
       // 1. Score >= 85 -> Dễ (success), summary stays hidden
       controller.handleAssessmentResponse({ status: 'assessed', overallScore: 92, summaryVi: 'Chuẩn!' }, card);
-      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Dễ');
+      assert.strictEqual(srsBadge.textContent, 'Dễ');
+      assert.ok(srsBadge.className.includes('reading-score-badge') && srsBadge.className.includes('fs-5'));
       assert.ok(scoreBadge.className.includes('bg-success-subtle'));
       assert.strictEqual(summaryEl.classList.contains('d-none'), true);
 
       // 2. Score 60..84 -> Tốt (primary)
       controller.handleAssessmentResponse({ status: 'assessed', overallScore: 68, summaryVi: 'Tốt' }, card);
-      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Tốt');
+      assert.strictEqual(srsBadge.textContent, 'Tốt');
       assert.ok(scoreBadge.className.includes('bg-primary-subtle'));
 
       // 3. Score 45..59 -> Khó (warning)
       controller.handleAssessmentResponse({ status: 'assessed', overallScore: 52, summaryVi: 'Khó' }, card);
-      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Khó');
+      assert.strictEqual(srsBadge.textContent, 'Khó');
       assert.ok(scoreBadge.className.includes('bg-warning-subtle'));
 
       // 4. Score < 45 -> Học lại (danger) + visible wrong-word summary
@@ -1164,7 +1165,7 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
         overallScore: 7,
         summaryVi: "Bạn đang đọc nhầm sang từ khác ('历史考') thay vì từ mục tiêu '谢谢' (xièxie)."
       }, card);
-      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Học lại (Ôn lại trong phiên)');
+      assert.strictEqual(srsBadge.textContent, 'Học lại');
       assert.ok(scoreBadge.className.includes('bg-danger-subtle'));
       assert.strictEqual(summaryEl.classList.contains('d-none'), false);
       assert.ok(summaryEl.textContent.includes('历史考'));

@@ -15232,7 +15232,7 @@ export class SrsReviewController {
           ? { badgeClass: 'bg-primary-subtle text-primary border-primary-subtle', srsLabel: 'Tốt' }
           : score >= 45
             ? { badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle', srsLabel: 'Khó' }
-            : { badgeClass: 'bg-danger-subtle text-danger border-danger-subtle', srsLabel: 'Học lại (Ôn lại trong phiên)' };
+            : { badgeClass: 'bg-danger-subtle text-danger border-danger-subtle', srsLabel: 'Học lại' };
 
       if (this.dom.readingOverallScoreBadge) {
         this.dom.readingOverallScoreBadge.textContent = `${score} / 100`;
@@ -15240,8 +15240,8 @@ export class SrsReviewController {
       }
 
       if (this.dom.readingSrsRatingBadge) {
-        this.dom.readingSrsRatingBadge.textContent = `Mức SRS: ${tierMeta.srsLabel}`;
-        this.dom.readingSrsRatingBadge.className = `badge rounded-pill px-3 py-2 border fw-semibold ${tierMeta.badgeClass}`;
+        this.dom.readingSrsRatingBadge.textContent = tierMeta.srsLabel;
+        this.dom.readingSrsRatingBadge.className = `reading-score-badge fw-bold px-3 py-1 rounded-pill fs-5 border ${tierMeta.badgeClass}`;
       }
 
       // Confidence Badge
