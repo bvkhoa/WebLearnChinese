@@ -5507,6 +5507,20 @@ a.lesson-vocab-hanzi:hover {
   min-height: 28px;
 }
 
+.reading-mic-select {
+  max-width: 300px;
+}
+
+.reading-mic-meter {
+  max-width: 240px;
+  height: 8px;
+}
+
+.reading-mic-meter .progress-bar {
+  width: 0%;
+  transition: width 0.08s linear;
+}
+
 @media (max-width: 576px) {
   .srs-reading-card {
     padding: var(--space-3);

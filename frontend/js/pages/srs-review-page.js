@@ -10145,8 +10145,12 @@ export class SrsReviewController {
       readingPromptMeaning: document.getElementById('readingPromptMeaning'),
       readingStateReady: document.getElementById('readingStateReady'),
       btnReadingStartRecord: document.getElementById('btnReadingStartRecord'),
+      readingMicDeviceWrapper: document.getElementById('readingMicDeviceWrapper'),
+      readingMicSelect: document.getElementById('readingMicSelect'),
       readingStateRecording: document.getElementById('readingStateRecording'),
       readingRecordDuration: document.getElementById('readingRecordDuration'),
+      readingLiveMeterBar: document.getElementById('readingLiveMeterBar'),
+      readingLiveMeterHint: document.getElementById('readingLiveMeterHint'),
       btnReadingStopRecord: document.getElementById('btnReadingStopRecord'),
       btnReadingCancelRecord: document.getElementById('btnReadingCancelRecord'),
       readingStateAnalyzing: document.getElementById('readingStateAnalyzing'),
@@ -10167,6 +10171,7 @@ export class SrsReviewController {
       readingErrorTitle: document.getElementById('readingErrorTitle'),
       readingErrorMessage: document.getElementById('readingErrorMessage'),
       readingErrorAdvice: document.getElementById('readingErrorAdvice'),
+      btnReadingPlayErrorAudio: document.getElementById('btnReadingPlayErrorAudio'),
       btnReadingTryAgain: document.getElementById('btnReadingTryAgain'),
       btnReadingSkipOnError: document.getElementById('btnReadingSkipOnError'),
       readingRecognizedTextContainer: document.getElementById('readingRecognizedTextContainer'),
@@ -10584,31 +10589,23 @@ export class SrsReviewController {
     }
 
     if (this.dom.btnReadingPlayUserAudio) {
-      this.dom.btnReadingPlayUserAudio.addEventListener('click', () => {
-        if (this.currentUserAudioUrl) {
-          speechController.cancel();
-          if (!this.currentUserAudioElement) {
-            this.currentUserAudioElement = new Audio(this.currentUserAudioUrl);
-          } else {
-            try {
-              this.currentUserAudioElement.pause();
-              this.currentUserAudioElement.currentTime = 0;
-            } catch (_) {}
-            if (this.currentUserAudioElement.src !== this.currentUserAudioUrl) {
-              this.currentUserAudioElement.src = this.currentUserAudioUrl;
-            }
+      this.dom.btnReadingPlayUserAudio.addEventListener('click', () => this.playUserRecordedAudio());
+    }
+
+    if (this.dom.btnReadingPlayErrorAudio) {
+      this.dom.btnReadingPlayErrorAudio.addEventListener('click', () => this.playUserRecordedAudio());
+    }
+
+    if (this.dom.readingMicSelect) {
+      this.dom.readingMicSelect.addEventListener('change', () => {
+        const chosenId = this.dom.readingMicSelect.value || '';
+        this.selectedMicDeviceId = chosenId;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            if (chosenId) localStorage.setItem('srs_reading_mic_device_id', chosenId);
+            else localStorage.removeItem('srs_reading_mic_device_id');
           }
-          this.currentUserAudioElement.play().catch(e => {
-            if (e && e.name !== 'AbortError') {
-              console.warn('Play user audio error:', e);
-              showToast({
-                type: 'warning',
-                title: 'Không thể phát bản ghi',
-                message: 'Trình duyệt không thể phát lại bản ghi âm vừa thu.'
-              });
-            }
-          });
-        }
+        } catch (_) {}
       });
     }
 
@@ -14625,6 +14622,86 @@ export class SrsReviewController {
 
     // Switch to State A (Ready)
     this.setReadingState('ready');
+    this.refreshReadingMicDevices().catch(() => {});
+  }
+
+  /**
+   * Plays back the user's most recent recorded Blob safely across Result & Error screens.
+   */
+  playUserRecordedAudio() {
+    if (!this.currentUserAudioUrl) return;
+    speechController.cancel();
+    if (!this.currentUserAudioElement) {
+      this.currentUserAudioElement = new Audio(this.currentUserAudioUrl);
+    } else {
+      try {
+        this.currentUserAudioElement.pause();
+        this.currentUserAudioElement.currentTime = 0;
+      } catch (_) {}
+      if (this.currentUserAudioElement.src !== this.currentUserAudioUrl) {
+        this.currentUserAudioElement.src = this.currentUserAudioUrl;
+      }
+    }
+    this.currentUserAudioElement.play().catch(e => {
+      if (e && e.name !== 'AbortError') {
+        console.warn('Play user audio error:', e);
+        showToast({
+          type: 'warning',
+          title: 'Không thể phát bản ghi',
+          message: 'Trình duyệt không thể phát lại bản ghi âm vừa thu.'
+        });
+      }
+    });
+  }
+
+  /**
+   * Populates available audio input devices so learners on multi-mic Windows setups
+   * can switch away from muted/virtual inputs.
+   */
+  async refreshReadingMicDevices() {
+    if (!this.dom?.readingMicDeviceWrapper || !this.dom?.readingMicSelect) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter(d => d && d.kind === 'audioinput');
+      const labeledInputs = inputs.filter(d => d.label && d.label.trim().length > 0);
+      if (labeledInputs.length === 0) {
+        this.dom.readingMicDeviceWrapper.classList.add('d-none');
+        return;
+      }
+
+      let savedId = this.selectedMicDeviceId || '';
+      if (!savedId && typeof localStorage !== 'undefined') {
+        savedId = localStorage.getItem('srs_reading_mic_device_id') || '';
+      }
+
+      const selectEl = this.dom.readingMicSelect;
+      while (selectEl.firstChild) {
+        selectEl.removeChild(selectEl.firstChild);
+      }
+
+      const optDefault = document.createElement('option');
+      optDefault.value = '';
+      optDefault.textContent = 'Mặc định trình duyệt';
+      selectEl.appendChild(optDefault);
+
+      let hasSaved = false;
+      labeledInputs.forEach((dev, idx) => {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId || '';
+        opt.textContent = dev.label.trim() || `Micro ${idx + 1}`;
+        if (savedId && opt.value === savedId) {
+          hasSaved = true;
+        }
+        selectEl.appendChild(opt);
+      });
+
+      selectEl.value = hasSaved ? savedId : '';
+      this.selectedMicDeviceId = selectEl.value;
+      this.dom.readingMicDeviceWrapper.classList.remove('d-none');
+    } catch (_) {}
   }
 
   /**
@@ -14649,17 +14726,50 @@ export class SrsReviewController {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let chosenId = this.selectedMicDeviceId || '';
+      if (!chosenId && this.dom?.readingMicSelect) {
+        chosenId = this.dom.readingMicSelect.value || '';
+      }
+      // Disable aggressive WebRTC echoCancellation / noiseSuppression so short single-syllable Mandarin tones aren't suppressed
+      const rawConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: true
+      };
+      if (chosenId) {
+        rawConstraints.deviceId = { exact: chosenId };
+      }
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: rawConstraints });
+      } catch (constraintErr) {
+        if (constraintErr && (constraintErr.name === 'NotAllowedError' || constraintErr.name === 'PermissionDeniedError')) {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       if (this.readingSessionToken !== sessionToken) {
         try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
         return;
       }
       this.readingStream = stream;
+      const activeTrack = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks()[0] : null;
+      this.readingActiveMicLabel = activeTrack && activeTrack.label ? activeTrack.label.trim() : '';
+      this.refreshReadingMicDevices().catch(() => {});
 
       // Real-time Web Audio API Energy & Voice Activity Detection (Client VAD)
       this.readingPeakRms = 0;
       this.readingSpeechFrames = 0;
       this.readingVadSuspended = false;
+      if (this.dom?.readingLiveMeterBar) {
+        this.dom.readingLiveMeterBar.style.width = '0%';
+      }
+      if (this.dom?.readingLiveMeterHint) {
+        this.dom.readingLiveMeterHint.textContent = this.readingActiveMicLabel
+          ? `Micro: ${this.readingActiveMicLabel} — đọc chữ Hán ngay`
+          : 'Đọc chữ Hán ngay — vạch xanh nhấp nháy khi micro bắt được tiếng';
+      }
       const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
       if (AudioCtx) {
         try {
@@ -14708,6 +14818,13 @@ export class SrsReviewController {
               }
               if (rms > 0.004) {
                 this.readingSpeechFrames++;
+              }
+              if (this.dom?.readingLiveMeterBar) {
+                const meterPct = Math.min(100, Math.round(rms * 900));
+                this.dom.readingLiveMeterBar.style.width = `${meterPct}%`;
+              }
+              if (this.dom?.readingLiveMeterHint && this.readingPeakRms >= 0.003) {
+                this.dom.readingLiveMeterHint.textContent = 'Đã bắt được tín hiệu giọng nói — bấm Dừng để chấm điểm';
               }
             } catch (e) {}
           }, 25);
@@ -14860,11 +14977,19 @@ export class SrsReviewController {
       return;
     }
 
+    // Retain blob & playback URL first so learner can inspect/replay audio even on error
+    this.currentUserAudioBlob = audioBlob;
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        this.currentUserAudioUrl = URL.createObjectURL(audioBlob);
+      } catch (e) {}
+    }
+
     // Client-side dead-mic safeguard: only verify deeper if live VAD missed signal,
-    // and only block locally when decoded PCM (or live VAD when WebAudio decode is unavailable) confirms pure dead-air (< 0.002 peak).
+    // and only block locally when decoded PCM confirms true dead-air (< 0.0005 peak).
     const livePeak = Number(this.readingPeakRms || 0);
     const liveSpeechFrames = Number(this.readingSpeechFrames || 0);
-    if (!this.readingVadSuspended && livePeak < 0.002 && liveSpeechFrames < 1) {
+    if (!this.readingVadSuspended && livePeak < 0.001 && liveSpeechFrames < 1) {
       const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
       let confirmedDeadMic = true;
       if (AudioCtx && typeof audioBlob.arrayBuffer === 'function') {
@@ -14880,11 +15005,11 @@ export class SrsReviewController {
             for (let i = 0; i < samples.length; i++) {
               const absVal = Math.abs(samples[i]);
               if (absVal > decodedPeak) decodedPeak = absVal;
-              if (decodedPeak >= 0.002) break;
+              if (decodedPeak >= 0.0005) break;
             }
-            if (decodedPeak >= 0.002) break;
+            if (decodedPeak >= 0.0005) break;
           }
-          if (decodedPeak < 0.002) {
+          if (decodedPeak < 0.0005) {
             confirmedDeadMic = true;
           }
         } catch (e) {
@@ -14898,22 +15023,19 @@ export class SrsReviewController {
       }
       if (requestToken !== this.readingSessionToken) return;
       if (confirmedDeadMic) {
-        this.cleanUpReadingMedia();
+        this.readingVadSuspended = false;
+        this.readingPeakRms = 0;
+        this.readingSpeechFrames = 0;
+        const micNote = this.readingActiveMicLabel
+          ? `Micro đang dùng "${this.readingActiveMicLabel}" chỉ thu được khoảng lặng. Hãy bấm "Nghe lại bản ghi" để kiểm tra hoặc chọn lại đúng micro ở màn hình trước.`
+          : 'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu hoặc đổi thiết bị micro.';
         this.showReadingError(
           'Không phát hiện thấy tiếng nói',
           'Bản ghi âm chỉ có khoảng lặng hoặc tiếng ồn nhỏ xung quanh. Hệ thống từ chối chấm điểm ảo.',
-          'Vui lòng nhấn "Thử đọc lại", đọc to và rõ chữ Hán mục tiêu vào micro.'
+          micNote
         );
         return;
       }
-    }
-
-    // Retain blob for playback
-    this.currentUserAudioBlob = audioBlob;
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      try {
-        this.currentUserAudioUrl = URL.createObjectURL(audioBlob);
-      } catch (e) {}
     }
 
     const card = this.sessionQueue[this.currentIndex]?.card;
@@ -15154,6 +15276,10 @@ export class SrsReviewController {
     if (this.dom.readingErrorAdvice) {
       this.dom.readingErrorAdvice.textContent = advice || '';
       this.dom.readingErrorAdvice.classList.toggle('d-none', !advice);
+    }
+
+    if (this.dom.btnReadingPlayErrorAudio) {
+      this.dom.btnReadingPlayErrorAudio.classList.toggle('d-none', !this.currentUserAudioUrl);
     }
 
     // In error state, reveal Pinyin and Meaning so user is not stuck without information
