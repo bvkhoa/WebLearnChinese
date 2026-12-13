@@ -1122,5 +1122,100 @@ describe('SRS Reading Room & AI Assessment Tests', () => {
         if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
       }
     });
+
+    test('handleAssessmentResponse renders SM-2 SRS rating badge and danger alert for < 45 scores', () => {
+      const controller = new SrsReviewController();
+      const scoreBadge = makeEl('span');
+      const srsBadge = makeEl('span');
+      const summaryEl = makeEl('div');
+      controller.dom = {
+        readingStateReady: makeEl('div'),
+        readingStateRecording: makeEl('div'),
+        readingStateAnalyzing: makeEl('div'),
+        readingStateResult: makeEl('div'),
+        readingStateError: makeEl('div'),
+        readingOverallScoreBadge: scoreBadge,
+        readingSrsRatingBadge: srsBadge,
+        readingResultSummary: summaryEl,
+        btnReadingNext: makeEl('button'),
+        readingPinyinMeaningBox: makeEl('div')
+      };
+      const card = { itemId: 1, hanzi: '谢谢', pinyin: 'xièxie' };
+
+      // 1. Score >= 85 -> Dễ (success), summary stays hidden
+      controller.handleAssessmentResponse({ status: 'assessed', overallScore: 92, summaryVi: 'Chuẩn!' }, card);
+      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Dễ');
+      assert.ok(scoreBadge.className.includes('bg-success-subtle'));
+      assert.strictEqual(summaryEl.classList.contains('d-none'), true);
+
+      // 2. Score 60..84 -> Tốt (primary)
+      controller.handleAssessmentResponse({ status: 'assessed', overallScore: 68, summaryVi: 'Tốt' }, card);
+      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Tốt');
+      assert.ok(scoreBadge.className.includes('bg-primary-subtle'));
+
+      // 3. Score 45..59 -> Khó (warning)
+      controller.handleAssessmentResponse({ status: 'assessed', overallScore: 52, summaryVi: 'Khó' }, card);
+      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Khó');
+      assert.ok(scoreBadge.className.includes('bg-warning-subtle'));
+
+      // 4. Score < 45 -> Học lại (danger) + visible wrong-word summary
+      controller.handleAssessmentResponse({
+        status: 'assessed',
+        overallScore: 7,
+        summaryVi: "Bạn đang đọc nhầm sang từ khác ('历史考') thay vì từ mục tiêu '谢谢' (xièxie)."
+      }, card);
+      assert.strictEqual(srsBadge.textContent, 'Mức SRS: Học lại (Ôn lại trong phiên)');
+      assert.ok(scoreBadge.className.includes('bg-danger-subtle'));
+      assert.strictEqual(summaryEl.classList.contains('d-none'), false);
+      assert.ok(summaryEl.textContent.includes('历史考'));
+    });
+
+    test('Reading keyboard shortcuts: Space toggles Ready->Start, Recording->Stop, Error->Retry; R plays sample; Esc cancels recording', () => {
+      const controller = new SrsReviewController();
+      const readyEl = makeEl('div');
+      const recEl = makeEl('div');
+      const errEl = makeEl('div');
+      recEl.classList.add('d-none');
+      errEl.classList.add('d-none');
+      controller.dom = {
+        activeSession: makeEl('section'),
+        readingStateReady: readyEl,
+        readingStateRecording: recEl,
+        readingStateError: errEl,
+        btnReadingSampleAudio: makeEl('button')
+      };
+      controller.sessionQueue = [{ card: { hanzi: '谢谢' } }];
+      controller.currentIndex = 0;
+      controller.activeMode = 'reading';
+      controller.hasCompletedReadingForCurrentCard = false;
+
+      const calls = [];
+      controller.startReadingRecording = () => calls.push('start');
+      controller.stopReadingRecording = () => calls.push('stop');
+      controller.cancelReadingRecording = () => calls.push('cancel');
+      controller.resetReadingAttemptToReady = () => calls.push('reset');
+      controller.playPronunciation = () => calls.push('play');
+
+      const mkKey = (code, key) => ({ code, key, target: { tagName: 'body' }, preventDefault: () => {} });
+
+      // Ready state: Space starts recording, R plays sample
+      controller.handleKeydown(mkKey('KeyR', 'r'));
+      controller.handleKeydown(mkKey('Space', ' '));
+      assert.deepStrictEqual(calls, ['play', 'start']);
+
+      // Recording state: R is ignored, Esc cancels, Space stops
+      readyEl.classList.add('d-none');
+      recEl.classList.remove('d-none');
+      controller.handleKeydown(mkKey('KeyR', 'r'));
+      controller.handleKeydown(mkKey('Escape', 'Escape'));
+      controller.handleKeydown(mkKey('Space', ' '));
+      assert.deepStrictEqual(calls, ['play', 'start', 'cancel', 'stop']);
+
+      // Error state: Space resets to ready
+      recEl.classList.add('d-none');
+      errEl.classList.remove('d-none');
+      controller.handleKeydown(mkKey('Space', ' '));
+      assert.deepStrictEqual(calls, ['play', 'start', 'cancel', 'stop', 'reset']);
+    });
   });
 });

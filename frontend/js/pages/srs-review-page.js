@@ -10158,6 +10158,7 @@ export class SrsReviewController {
       readingStateAnalyzing: document.getElementById('readingStateAnalyzing'),
       readingStateResult: document.getElementById('readingStateResult'),
       readingOverallScoreBadge: document.getElementById('readingOverallScoreBadge'),
+      readingSrsRatingBadge: document.getElementById('readingSrsRatingBadge'),
       readingConfidenceBadge: document.getElementById('readingConfidenceBadge'),
       readingRecognizedText: document.getElementById('readingRecognizedText'),
       readingResultSummary: document.getElementById('readingResultSummary'),
@@ -15223,14 +15224,24 @@ export class SrsReviewController {
       // Update State D (Result)
       this.setReadingState('result');
 
-      // Overall Score Badge
+      // Overall Score Badge & Mapped SM-2 SRS Rating Badge
       const score = typeof response.overallScore === 'number' ? response.overallScore : 0;
+      const tierMeta = score >= 85
+        ? { badgeClass: 'bg-success-subtle text-success border-success-subtle', srsLabel: 'Dễ' }
+        : score >= 60
+          ? { badgeClass: 'bg-primary-subtle text-primary border-primary-subtle', srsLabel: 'Tốt' }
+          : score >= 45
+            ? { badgeClass: 'bg-warning-subtle text-warning-emphasis border-warning-subtle', srsLabel: 'Khó' }
+            : { badgeClass: 'bg-danger-subtle text-danger border-danger-subtle', srsLabel: 'Học lại (Ôn lại trong phiên)' };
+
       if (this.dom.readingOverallScoreBadge) {
         this.dom.readingOverallScoreBadge.textContent = `${score} / 100`;
-        this.dom.readingOverallScoreBadge.className = 'reading-score-badge fw-bold px-3 py-1 rounded-pill fs-5 border ' +
-          (score >= 80 ? 'bg-success-subtle text-success border-success-subtle' :
-           score >= 60 ? 'bg-primary-subtle text-primary border-primary-subtle' :
-           'bg-warning-subtle text-warning border-warning-subtle');
+        this.dom.readingOverallScoreBadge.className = `reading-score-badge fw-bold px-3 py-1 rounded-pill fs-5 border ${tierMeta.badgeClass}`;
+      }
+
+      if (this.dom.readingSrsRatingBadge) {
+        this.dom.readingSrsRatingBadge.textContent = `Mức SRS: ${tierMeta.srsLabel}`;
+        this.dom.readingSrsRatingBadge.className = `badge rounded-pill px-3 py-2 border fw-semibold ${tierMeta.badgeClass}`;
       }
 
       // Confidence Badge
@@ -15255,10 +15266,14 @@ export class SrsReviewController {
         this.dom.readingRecognizedText.textContent = response.recognizedText || '';
       }
 
-      // Summary Vi (Populated for contract compatibility, hidden from UI per user request)
+      // Summary Vi (Show concise danger notice on failed/wrong-word attempts < 45; stay clean on passing scores)
       if (this.dom.readingResultSummary) {
         this.dom.readingResultSummary.textContent = response.summaryVi || 'Phát âm của bạn đã được ghi nhận.';
-        this.dom.readingResultSummary.classList.add('d-none');
+        if (score < 45 && response.summaryVi) {
+          this.dom.readingResultSummary.className = 'p-2 rounded bg-danger-subtle border border-danger-subtle text-start small mb-2 text-danger fw-medium';
+        } else {
+          this.dom.readingResultSummary.className = 'p-2 rounded bg-light border text-start small mb-2 text-dark d-none';
+        }
       }
 
       // Components (Initials, Finals, Tones)
@@ -16045,15 +16060,46 @@ export class SrsReviewController {
           e.preventDefault();
         }
       } else if (this.activeMode === 'reading') {
-        // Space or Enter: only allowed when assessed at least once
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+          return;
+        }
+        e.preventDefault();
         if (this.hasCompletedReadingForCurrentCard) {
-          e.preventDefault();
           this.nextReadingItem();
-        } else {
-          e.preventDefault();
+        } else if (e.code === 'Space' || e.key === ' ') {
+          const isRecordingVisible = this.dom.readingStateRecording && !this.dom.readingStateRecording.classList.contains('d-none');
+          const isReadyVisible = this.dom.readingStateReady && !this.dom.readingStateReady.classList.contains('d-none');
+          const isErrorVisible = this.dom.readingStateError && !this.dom.readingStateError.classList.contains('d-none');
+          if (isRecordingVisible) {
+            this.stopReadingRecording();
+          } else if (isReadyVisible) {
+            this.startReadingRecording();
+          } else if (isErrorVisible) {
+            this.resetReadingAttemptToReady();
+          }
         }
       }
       return;
+    }
+
+    // Reading mode extra shortcuts: R (replay sample audio), Escape (cancel recording)
+    if (this.activeMode === 'reading' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
+        const isRecordingVisible = this.dom.readingStateRecording && !this.dom.readingStateRecording.classList.contains('d-none');
+        if (!isRecordingVisible) {
+          e.preventDefault();
+          this.playPronunciation(this.dom.btnReadingSampleAudio);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        const isRecordingVisible = this.dom.readingStateRecording && !this.dom.readingStateRecording.classList.contains('d-none');
+        if (isRecordingVisible) {
+          e.preventDefault();
+          this.cancelReadingRecording();
+        }
+        return;
+      }
     }
 
     // Flashcard mode: shortcuts 1..4

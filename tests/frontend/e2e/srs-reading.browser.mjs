@@ -573,6 +573,8 @@ describe('Browser E2E: SRS Reading Room & AI Assessment', () => {
       assert.strictEqual(assessRequests.length, 1, 'Must POST captured audio Blob to /api/v1/srs/reading/assess');
       const scoreText = await recPage.$eval('#readingOverallScoreBadge', el => el.textContent.trim());
       assert.strictEqual(scoreText, '92 / 100');
+      const srsBadgeText = await recPage.$eval('#readingSrsRatingBadge', el => el.textContent.trim());
+      assert.strictEqual(srsBadgeText, 'Mức SRS: Dễ');
     } finally {
       await recContext.close();
       await recBrowser.close();
