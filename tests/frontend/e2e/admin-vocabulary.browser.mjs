@@ -362,6 +362,17 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
         });
       });
 
+      await page.route(/\/api\/v1\/admin\/vocabulary\/check-duplicate(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { duplicate: false, existingVocabId: null, message: null }
+          })
+        });
+      });
+
       await page.route(/\/api\/v1\/admin\/vocabulary$/, async (route) => {
         if (route.request().method() === 'POST') {
           createdPayload = JSON.parse(route.request().postData());
@@ -470,6 +481,17 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
         });
       });
 
+      await page.route(/\/api\/v1\/admin\/vocabulary\/check-duplicate(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { duplicate: false, existingVocabId: null, message: null }
+          })
+        });
+      });
+
       await page.route(/\/api\/v1\/admin\/vocabulary$/, async (route) => {
         if (route.request().method() === 'POST') {
           await route.fulfill({
@@ -572,6 +594,17 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
           body: JSON.stringify({
             code: 'SUCCESS',
             data: { items: createMockRadicals(), page: 0, size: 250, totalElements: 3, totalPages: 1 }
+          })
+        });
+      });
+
+      await page.route(/\/api\/v1\/admin\/vocabulary\/check-duplicate(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { duplicate: false, existingVocabId: null, message: null }
           })
         });
       });
@@ -878,6 +911,163 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
       assert.match(outputText, /\[PROBE PASS\]/);
 
       assert.strictEqual(mutationDetected, false, 'STRICT INVARIANT VIOLATED: Mutation was attempted from verification center!');
+    } finally {
+      await context.close();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // VV-11: Invalid non-Hanzi input shows inline error and blocks submit
+  // ---------------------------------------------------------------------------
+  test('VV-11: Invalid non-Hanzi input shows live inline error and prevents form submission', async () => {
+    const { page, context, getRuntimeErrors } = await createMonitoredPage(browser, {
+      viewportWidth: 1280,
+      viewportHeight: 720
+    });
+
+    try {
+      await setupAdminSession(page);
+      let postCalled = false;
+
+      await page.route(/\/api\/v1\/vocabulary(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { items: createMockVocabularies(), page: 0, size: 20, totalElements: 3, totalPages: 1 }
+          })
+        });
+      });
+
+      await page.route(/\/api\/v1\/radicals(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { items: createMockRadicals(), page: 0, size: 250, totalElements: 3, totalPages: 1 }
+          })
+        });
+      });
+
+      await page.route(/\/api\/v1\/admin\/vocabulary$/, async (route) => {
+        if (route.request().method() === 'POST') {
+          postCalled = true;
+        }
+        await route.abort();
+      });
+
+      await page.goto(`${baseUrl}/admin-vocabulary.html`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#vocabRow-1').waitFor({ state: 'visible', timeout: 5000 });
+
+      await page.locator('#btnOpenCreateModal').click();
+      await page.locator('#vocabFormModal').waitFor({ state: 'visible', timeout: 5000 });
+
+      await page.locator('#inputHanzi').fill('nihao123');
+      await page.locator('#inputHanzi').blur();
+
+      const errorHanzi = page.locator('#errorHanzi');
+      await errorHanzi.waitFor({ state: 'visible', timeout: 5000 });
+      assert.match(await errorHanzi.textContent(), /chữ Hán chuẩn/);
+
+      await page.locator('#inputPinyin').fill('nǐ hǎo');
+      await page.locator('#inputPinyinRaw').fill('ni hao');
+      await page.locator('#inputMeaningHanViet').fill('nhĩ hảo');
+      await page.locator('#inputMeaningVi').fill('xin chào');
+      await page.locator('#btnSaveVocab').click();
+
+      assert.strictEqual(postCalled, false, 'POST must not be called when Hanzi is invalid');
+      assert.strictEqual(await page.locator('#vocabFormModal').isVisible(), true);
+
+      const errors = getRuntimeErrors();
+      assert.strictEqual(errors.length, 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // VV-12: Real-time 4-field duplicate check shows & clears warning banner
+  // ---------------------------------------------------------------------------
+  test('VV-12: Real-time 4-field duplicate check warns when all 4 fields match and clears when tone/Han-Viet differs', async () => {
+    const { page, context, getRuntimeErrors } = await createMonitoredPage(browser, {
+      viewportWidth: 1280,
+      viewportHeight: 720
+    });
+
+    try {
+      await setupAdminSession(page);
+
+      await page.route(/\/api\/v1\/vocabulary(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { items: createMockVocabularies(), page: 0, size: 20, totalElements: 3, totalPages: 1 }
+          })
+        });
+      });
+
+      await page.route(/\/api\/v1\/radicals(\?.*)?$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: { items: createMockRadicals(), page: 0, size: 250, totalElements: 3, totalPages: 1 }
+          })
+        });
+      });
+
+      await page.route(/\/api\/v1\/admin\/vocabulary\/check-duplicate(\?.*)?$/, async (route) => {
+        const url = new URL(route.request().url());
+        const hanzi = url.searchParams.get('hanzi') || '';
+        const pinyin = (url.searchParams.get('pinyin') || '').toLowerCase();
+        const pinyinRaw = (url.searchParams.get('pinyinRaw') || '').toLowerCase();
+        const meaningHanViet = (url.searchParams.get('meaningHanViet') || '').toLowerCase();
+
+        const isDup = hanzi === '好' && pinyin === 'hǎo' && pinyinRaw === 'hao' && meaningHanViet === 'hảo';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            code: 'SUCCESS',
+            data: isDup
+              ? {
+                  duplicate: true,
+                  existingVocabId: 10,
+                  message: "Từ vựng trùng lặp: đã tồn tại bản ghi có cùng Chữ Hán '好', Pinyin 'hǎo', Pinyin không dấu 'hao' và Nghĩa Hán-Việt 'hảo'"
+                }
+              : { duplicate: false, existingVocabId: null, message: null }
+          })
+        });
+      });
+
+      await page.goto(`${baseUrl}/admin-vocabulary.html`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#vocabRow-1').waitFor({ state: 'visible', timeout: 5000 });
+
+      await page.locator('#btnOpenCreateModal').click();
+      await page.locator('#vocabFormModal').waitFor({ state: 'visible', timeout: 5000 });
+
+      await page.locator('#inputHanzi').fill('好');
+      await page.locator('#inputPinyin').fill('hǎo');
+      await page.locator('#inputPinyinRaw').fill('hao');
+      await page.locator('#inputMeaningHanViet').fill('Hảo');
+      await page.locator('#inputMeaningHanViet').blur();
+
+      const dupAlert = page.locator('#formDuplicateAlert');
+      await dupAlert.waitFor({ state: 'visible', timeout: 5000 });
+      assert.match(await dupAlert.textContent(), /Từ vựng trùng lặp/);
+
+      // Change accented pinyin tone -> no longer duplicate -> warning disappears
+      await page.locator('#inputPinyin').fill('hào');
+      await page.locator('#inputPinyin').blur();
+      await dupAlert.waitFor({ state: 'hidden', timeout: 5000 });
+
+      const errors = getRuntimeErrors();
+      assert.strictEqual(errors.length, 0);
     } finally {
       await context.close();
     }

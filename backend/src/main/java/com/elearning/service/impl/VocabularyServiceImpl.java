@@ -5,6 +5,7 @@ import com.elearning.dto.request.CreateVocabularyRequest;
 import com.elearning.dto.request.UpdateVocabularyRequest;
 import com.elearning.dto.request.VocabularySearchCriteria;
 import com.elearning.dto.response.VocabularyDetailResponse;
+import com.elearning.dto.response.VocabularyDuplicateCheckResponse;
 import com.elearning.dto.response.VocabularyResponse;
 import com.elearning.entity.Radical;
 import com.elearning.entity.Vocabulary;
@@ -26,8 +27,12 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.text.Normalizer;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Implementation of {@link VocabularyService}.
@@ -38,6 +43,8 @@ import java.util.Set;
 @Service
 @Transactional(readOnly = true)
 public class VocabularyServiceImpl implements VocabularyService {
+
+    private static final Pattern HANZI_CJK_PATTERN = Pattern.compile("^[\\p{IsHan}]+$");
 
     private final VocabularyRepository vocabularyRepository;
     private final RadicalRepository radicalRepository;
@@ -112,23 +119,26 @@ public class VocabularyServiceImpl implements VocabularyService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Yêu cầu tạo từ vựng không được để trống");
         }
 
+        String hanzi = normalizeText(request.getHanzi());
+        validateHanzi(hanzi);
+
+        String pinyin = normalizeText(request.getPinyin());
         String rawPinyin = request.getPinyinRaw() != null && !request.getPinyinRaw().isBlank()
                 ? ExcelParserServiceImpl.toPinyinRaw(request.getPinyinRaw())
-                : ExcelParserServiceImpl.toPinyinRaw(request.getPinyin());
+                : ExcelParserServiceImpl.toPinyinRaw(pinyin);
+        String meaningHanViet = normalizeText(request.getMeaningHanViet());
 
-        String hanzi = request.getHanzi() != null ? request.getHanzi().trim() : "";
-
-        vocabularyRepository.findByHanziAndPinyinRaw(hanzi, rawPinyin)
+        findDuplicateByCompositeKey(hanzi, pinyin, rawPinyin, meaningHanViet, null)
                 .ifPresent(existing -> {
                     throw new BusinessException(ErrorCode.CONFLICT,
-                            "Từ vựng với chữ Hán '" + hanzi + "' và pinyin '" + rawPinyin + "' đã tồn tại");
+                            buildDuplicateMessage(hanzi, pinyin, rawPinyin, meaningHanViet));
                 });
 
         Vocabulary vocabulary = new Vocabulary();
         vocabulary.setHanzi(hanzi);
-        vocabulary.setPinyin(request.getPinyin() != null ? request.getPinyin().trim() : "");
+        vocabulary.setPinyin(pinyin);
         vocabulary.setPinyinRaw(rawPinyin);
-        vocabulary.setMeaningHanViet(request.getMeaningHanViet() != null ? request.getMeaningHanViet().trim() : "");
+        vocabulary.setMeaningHanViet(meaningHanViet);
         vocabulary.setMeaningVi(request.getMeaningVi() != null ? request.getMeaningVi().trim() : "");
         vocabulary.setAudioUrl(request.getAudioUrl());
         vocabulary.setVideoWritingUrl(request.getVideoWritingUrl());
@@ -178,24 +188,25 @@ public class VocabularyServiceImpl implements VocabularyService {
 
         VocabularyDetailResponse beforeSnapshot = VocabularyDetailResponse.fromEntity(vocabulary);
 
+        String hanzi = normalizeText(request.getHanzi());
+        validateHanzi(hanzi);
+
+        String pinyin = normalizeText(request.getPinyin());
         String rawPinyin = request.getPinyinRaw() != null && !request.getPinyinRaw().isBlank()
                 ? ExcelParserServiceImpl.toPinyinRaw(request.getPinyinRaw())
-                : ExcelParserServiceImpl.toPinyinRaw(request.getPinyin());
+                : ExcelParserServiceImpl.toPinyinRaw(pinyin);
+        String meaningHanViet = normalizeText(request.getMeaningHanViet());
 
-        String hanzi = request.getHanzi() != null ? request.getHanzi().trim() : "";
-
-        vocabularyRepository.findByHanziAndPinyinRaw(hanzi, rawPinyin)
+        findDuplicateByCompositeKey(hanzi, pinyin, rawPinyin, meaningHanViet, vocabId)
                 .ifPresent(existing -> {
-                    if (!existing.getVocabId().equals(vocabId)) {
-                        throw new BusinessException(ErrorCode.CONFLICT,
-                                "Từ vựng với chữ Hán '" + hanzi + "' và pinyin '" + rawPinyin + "' đã tồn tại");
-                    }
+                    throw new BusinessException(ErrorCode.CONFLICT,
+                            buildDuplicateMessage(hanzi, pinyin, rawPinyin, meaningHanViet));
                 });
 
         vocabulary.setHanzi(hanzi);
-        vocabulary.setPinyin(request.getPinyin() != null ? request.getPinyin().trim() : "");
+        vocabulary.setPinyin(pinyin);
         vocabulary.setPinyinRaw(rawPinyin);
-        vocabulary.setMeaningHanViet(request.getMeaningHanViet() != null ? request.getMeaningHanViet().trim() : "");
+        vocabulary.setMeaningHanViet(meaningHanViet);
         vocabulary.setMeaningVi(request.getMeaningVi() != null ? request.getMeaningVi().trim() : "");
         vocabulary.setAudioUrl(request.getAudioUrl());
         vocabulary.setVideoWritingUrl(request.getVideoWritingUrl());
@@ -291,6 +302,84 @@ public class VocabularyServiceImpl implements VocabularyService {
             throw new BusinessException(ErrorCode.CONFLICT,
                     "Không thể xóa từ vựng đang được liên kết với bài học hoặc dữ liệu khác trong hệ thống");
         }
+    }
+
+    @Override
+    public VocabularyDuplicateCheckResponse checkDuplicateVocabulary(String hanzi, String pinyin, String pinyinRaw,
+                                                                     String meaningHanViet, Long excludeVocabId) {
+        String normHanzi = normalizeText(hanzi);
+        String normPinyin = normalizeText(pinyin);
+        String normRawPinyin = (pinyinRaw != null && !pinyinRaw.isBlank())
+                ? ExcelParserServiceImpl.toPinyinRaw(pinyinRaw)
+                : ExcelParserServiceImpl.toPinyinRaw(normPinyin);
+        String normHanViet = normalizeText(meaningHanViet);
+
+        if (normHanzi.isEmpty() || normPinyin.isEmpty() || normRawPinyin.isEmpty() || normHanViet.isEmpty()) {
+            return VocabularyDuplicateCheckResponse.notDuplicate();
+        }
+        if (!HANZI_CJK_PATTERN.matcher(normHanzi).matches()) {
+            return VocabularyDuplicateCheckResponse.notDuplicate();
+        }
+
+        return findDuplicateByCompositeKey(normHanzi, normPinyin, normRawPinyin, normHanViet, excludeVocabId)
+                .map(existing -> VocabularyDuplicateCheckResponse.duplicateOf(
+                        existing.getVocabId(),
+                        buildDuplicateMessage(normHanzi, normPinyin, normRawPinyin, normHanViet)))
+                .orElseGet(VocabularyDuplicateCheckResponse::notDuplicate);
+    }
+
+    private String normalizeText(String value) {
+        if (value == null) {
+            return "";
+        }
+        return Normalizer.normalize(value.trim(), Normalizer.Form.NFC);
+    }
+
+    private void validateHanzi(String hanzi) {
+        if (hanzi == null || hanzi.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chữ Hán không được để trống");
+        }
+        if (hanzi.length() > 50) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Chữ Hán không được vượt quá 50 ký tự");
+        }
+        if (!HANZI_CJK_PATTERN.matcher(hanzi).matches()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn");
+        }
+    }
+
+    private Optional<Vocabulary> findDuplicateByCompositeKey(String hanzi, String pinyin, String rawPinyin,
+                                                             String meaningHanViet, Long excludeVocabId) {
+        List<Vocabulary> candidates = vocabularyRepository.findAllByHanziAndPinyinRaw(hanzi, rawPinyin);
+        if (candidates == null || candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        for (Vocabulary existing : candidates) {
+            if (existing == null) {
+                continue;
+            }
+            if (excludeVocabId != null && excludeVocabId.equals(existing.getVocabId())) {
+                continue;
+            }
+            String existingHanzi = normalizeText(existing.getHanzi());
+            String existingPinyin = normalizeText(existing.getPinyin());
+            String existingPinyinRaw = ExcelParserServiceImpl.toPinyinRaw(existing.getPinyinRaw());
+            String existingHanViet = normalizeText(existing.getMeaningHanViet());
+
+            if (existingHanzi.equals(hanzi)
+                    && existingPinyin.equalsIgnoreCase(pinyin)
+                    && existingPinyinRaw.equals(rawPinyin)
+                    && existingHanViet.equalsIgnoreCase(meaningHanViet)) {
+                return Optional.of(existing);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private String buildDuplicateMessage(String hanzi, String pinyin, String rawPinyin, String meaningHanViet) {
+        return "Từ vựng trùng lặp: đã tồn tại bản ghi có cùng Chữ Hán '" + hanzi +
+                "', Pinyin '" + pinyin + "', Pinyin không dấu '" + rawPinyin +
+                "' và Nghĩa Hán-Việt '" + meaningHanViet + "'";
     }
 
     private Pageable resolveEffectivePageable(Pageable pageable) {

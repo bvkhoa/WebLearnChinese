@@ -4,6 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
@@ -18,6 +19,7 @@ public class UpdateVocabularyRequest {
 
     @NotBlank(message = "Chữ Hán không được để trống")
     @Size(max = 50, message = "Chữ Hán không được vượt quá 50 ký tự")
+    @Pattern(regexp = "^(\\s*|\\s*[\\p{IsHan}]+\\s*)$", message = "Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn")
     private String hanzi;
 
     @NotBlank(message = "Pinyin không được để trống")

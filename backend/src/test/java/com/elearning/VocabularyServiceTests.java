@@ -323,7 +323,7 @@ class VocabularyServiceTests {
             Radical r9 = new Radical(9, "人", "rén", "Nhân", "Người");
             Radical r75 = new Radical(75, "木", "mù", "Mộc", "Cây");
 
-            when(vocabularyRepository.findByHanziAndPinyinRaw("休", "xiu")).thenReturn(Optional.empty());
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("休", "xiu")).thenReturn(List.of());
             when(radicalRepository.findById(9)).thenReturn(Optional.of(r9));
             when(radicalRepository.findById(75)).thenReturn(Optional.of(r75));
             when(vocabularyRepository.save(any(Vocabulary.class))).thenAnswer(inv -> {
@@ -349,7 +349,7 @@ class VocabularyServiceTests {
             CreateVocabularyRequest request = new CreateVocabularyRequest("你", "nǐ", "ni", "Nhĩ", "Bạn");
             request.setHskLevel(1);
 
-            when(vocabularyRepository.findByHanziAndPinyinRaw("你", "ni")).thenReturn(Optional.empty());
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("你", "ni")).thenReturn(List.of());
             when(vocabularyRepository.save(any(Vocabulary.class))).thenAnswer(inv -> {
                 Vocabulary v = inv.getArgument(0);
                 v.setVocabId(11L);
@@ -376,18 +376,52 @@ class VocabularyServiceTests {
         }
 
         @Test
-        @DisplayName("GIVEN duplicate hanzi and pinyinRaw WHEN createVocabulary THEN throws BusinessException CONFLICT")
+        @DisplayName("GIVEN duplicate 4-field key (hanzi, pinyin, pinyinRaw, meaningHanViet) WHEN createVocabulary THEN throws BusinessException CONFLICT")
         void testCreateVocabularyConflict() {
-            CreateVocabularyRequest request = new CreateVocabularyRequest("学", "xué", "xue", "Học", "Học tập");
+            CreateVocabularyRequest request = new CreateVocabularyRequest("学", "Xué", "xue", "học", "Học tập");
 
-            when(vocabularyRepository.findByHanziAndPinyinRaw("学", "xue")).thenReturn(Optional.of(sampleVocab));
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
 
             assertThatThrownBy(() -> vocabularyService.createVocabulary(request))
                     .isInstanceOf(BusinessException.class)
                     .satisfies(ex -> {
                         BusinessException be = (BusinessException) ex;
                         assertThat(be.getErrorCode()).isEqualTo(ErrorCode.CONFLICT);
-                        assertThat(be.getMessage()).contains("đã tồn tại");
+                        assertThat(be.getMessage()).contains("trùng lặp");
+                    });
+        }
+
+        @Test
+        @DisplayName("GIVEN same hanzi+pinyinRaw but different accented pinyin or meaningHanViet WHEN createVocabulary THEN succeeds")
+        void testCreateVocabularyAllowsHomographWithDifferentPinyinOrHanViet() {
+            Vocabulary hao3 = new Vocabulary("好", "hǎo", "hao", "Hảo", "Tốt");
+            hao3.setVocabId(20L);
+            CreateVocabularyRequest request = new CreateVocabularyRequest("好", "hào", "hao", "Hiếu", "Thích");
+
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("好", "hao")).thenReturn(List.of(hao3));
+            when(vocabularyRepository.save(any(Vocabulary.class))).thenAnswer(inv -> {
+                Vocabulary v = inv.getArgument(0);
+                v.setVocabId(21L);
+                return v;
+            });
+
+            VocabularyDetailResponse response = vocabularyService.createVocabulary(request);
+            assertThat(response.getVocabId()).isEqualTo(21L);
+            assertThat(response.getPinyin()).isEqualTo("hào");
+            assertThat(response.getMeaningHanViet()).isEqualTo("Hiếu");
+        }
+
+        @Test
+        @DisplayName("GIVEN invalid non-Hanzi characters WHEN createVocabulary THEN throws BusinessException VALIDATION_ERROR")
+        void testCreateVocabularyInvalidHanzi() {
+            CreateVocabularyRequest request = new CreateVocabularyRequest("abc123", "xué", "xue", "Học", "Học tập");
+
+            assertThatThrownBy(() -> vocabularyService.createVocabulary(request))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> {
+                        BusinessException be = (BusinessException) ex;
+                        assertThat(be.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                        assertThat(be.getMessage()).contains("chữ Hán chuẩn");
                     });
         }
 
@@ -397,7 +431,7 @@ class VocabularyServiceTests {
             CreateVocabularyRequest request = new CreateVocabularyRequest("休", "xiū", "xiu", "Hưu", "Nghỉ ngơi");
             request.setRadicalIds(Set.of(999));
 
-            when(vocabularyRepository.findByHanziAndPinyinRaw("休", "xiu")).thenReturn(Optional.empty());
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("休", "xiu")).thenReturn(List.of());
             when(radicalRepository.findById(999)).thenReturn(Optional.empty());
 
             assertThatThrownBy(() -> vocabularyService.createVocabulary(request))
@@ -424,7 +458,7 @@ class VocabularyServiceTests {
             Radical r39 = new Radical(39, "子", "zǐ", "Tử", "Con");
 
             when(vocabularyRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sampleVocab));
-            when(vocabularyRepository.findByHanziAndPinyinRaw("学", "xue")).thenReturn(Optional.of(sampleVocab));
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
             when(radicalRepository.findById(39)).thenReturn(Optional.of(r39));
             when(vocabularyRepository.save(any(Vocabulary.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -485,7 +519,7 @@ class VocabularyServiceTests {
             otherVocab.setVocabId(2L);
 
             when(vocabularyRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sampleVocab));
-            when(vocabularyRepository.findByHanziAndPinyinRaw("休", "xiu")).thenReturn(Optional.of(otherVocab));
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("休", "xiu")).thenReturn(List.of(otherVocab));
 
             assertThatThrownBy(() -> vocabularyService.updateVocabulary(1L, request))
                     .isInstanceOf(BusinessException.class)
@@ -502,7 +536,7 @@ class VocabularyServiceTests {
             request.setRadicalIds(Set.of(999));
 
             when(vocabularyRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sampleVocab));
-            when(vocabularyRepository.findByHanziAndPinyinRaw("学", "xue")).thenReturn(Optional.of(sampleVocab));
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
             when(radicalRepository.findById(999)).thenReturn(Optional.empty());
 
             assertThatThrownBy(() -> vocabularyService.updateVocabulary(1L, request))
@@ -511,6 +545,57 @@ class VocabularyServiceTests {
                         BusinessException be = (BusinessException) ex;
                         assertThat(be.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND);
                     });
+        }
+
+        @Test
+        @DisplayName("GIVEN invalid Hanzi WHEN updateVocabulary THEN throws BusinessException VALIDATION_ERROR")
+        void testUpdateVocabularyInvalidHanzi() {
+            UpdateVocabularyRequest request = new UpdateVocabularyRequest("hello!", "xué", "xue", "Học", "Học");
+            when(vocabularyRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sampleVocab));
+
+            assertThatThrownBy(() -> vocabularyService.updateVocabulary(1L, request))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(ex -> {
+                        BusinessException be = (BusinessException) ex;
+                        assertThat(be.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                        assertThat(be.getMessage()).contains("chữ Hán chuẩn");
+                    });
+        }
+    }
+
+    @Nested
+    @DisplayName("checkDuplicateVocabulary Tests")
+    class CheckDuplicateVocabularyTests {
+
+        @Test
+        @DisplayName("GIVEN matching 4 fields WHEN checkDuplicateVocabulary THEN returns duplicate=true")
+        void testCheckDuplicateFound() {
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
+
+            var res = vocabularyService.checkDuplicateVocabulary("学", "xué", "xue", "học", null);
+
+            assertThat(res.isDuplicate()).isTrue();
+            assertThat(res.getExistingVocabId()).isEqualTo(1L);
+            assertThat(res.getMessage()).contains("trùng lặp");
+        }
+
+        @Test
+        @DisplayName("GIVEN same record ID excluded WHEN checkDuplicateVocabulary THEN returns duplicate=false")
+        void testCheckDuplicateExcludesSelf() {
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
+
+            var res = vocabularyService.checkDuplicateVocabulary("学", "xué", "xue", "Học", 1L);
+
+            assertThat(res.isDuplicate()).isFalse();
+        }
+
+        @Test
+        @DisplayName("GIVEN different accented pinyin or meaningHanViet WHEN checkDuplicateVocabulary THEN returns duplicate=false")
+        void testCheckDuplicateDiffersOnToneOrHanViet() {
+            when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(List.of(sampleVocab));
+
+            assertThat(vocabularyService.checkDuplicateVocabulary("学", "xuè", "xue", "Học", null).isDuplicate()).isFalse();
+            assertThat(vocabularyService.checkDuplicateVocabulary("学", "xué", "xue", "Khác", null).isDuplicate()).isFalse();
         }
     }
 

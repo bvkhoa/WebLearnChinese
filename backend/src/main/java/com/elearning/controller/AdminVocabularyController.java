@@ -4,16 +4,19 @@ import com.elearning.dto.request.CreateVocabularyRequest;
 import com.elearning.dto.request.UpdateVocabularyRequest;
 import com.elearning.dto.response.ApiResponse;
 import com.elearning.dto.response.VocabularyDetailResponse;
+import com.elearning.dto.response.VocabularyDuplicateCheckResponse;
 import com.elearning.service.VocabularyService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -33,6 +36,18 @@ public class AdminVocabularyController {
 
     public AdminVocabularyController(VocabularyService vocabularyService) {
         this.vocabularyService = vocabularyService;
+    }
+
+    @GetMapping("/check-duplicate")
+    public ResponseEntity<ApiResponse<VocabularyDuplicateCheckResponse>> checkDuplicateVocabulary(
+            @RequestParam(value = "hanzi", required = false) String hanzi,
+            @RequestParam(value = "pinyin", required = false) String pinyin,
+            @RequestParam(value = "pinyinRaw", required = false) String pinyinRaw,
+            @RequestParam(value = "meaningHanViet", required = false) String meaningHanViet,
+            @RequestParam(value = "excludeVocabId", required = false) Long excludeVocabId) {
+        VocabularyDuplicateCheckResponse response = vocabularyService.checkDuplicateVocabulary(
+                hanzi, pinyin, pinyinRaw, meaningHanViet, excludeVocabId);
+        return ResponseEntity.ok(ApiResponse.success(response));
     }
 
     @PostMapping

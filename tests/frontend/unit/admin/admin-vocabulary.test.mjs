@@ -23,6 +23,8 @@ import assert from 'node:assert/strict';
 
 import {
   hasAdminAccess,
+  isValidHanzi,
+  isCompositeDuplicateMatch,
   toPinyinRaw,
   normalizeSearchQuery,
   isValidMediaUrl,
@@ -245,6 +247,85 @@ describe('Task 9F.4 — Admin Vocabulary Pure Logic Unit Tests', () => {
       const badHsk = validateVocabularyForm({ ...validFullData, hskLevel: '7' });
       assert.strictEqual(badHsk.valid, false);
       assert.ok(badHsk.errors.hskLevel);
+    });
+
+    test('rejects invalid non-Hanzi characters in hanzi field', () => {
+      for (const badHanzi of ['abc', '123', '你好123', '你好!', '你 好', 'nihao']) {
+        const res = validateVocabularyForm({ ...validFullData, hanzi: badHanzi });
+        assert.strictEqual(res.valid, false, `Expected '${badHanzi}' to be invalid`);
+        assert.ok(res.errors.hanzi, `Expected errors.hanzi for '${badHanzi}'`);
+      }
+    });
+  });
+
+  /* ---------------------------------------------------------------------------
+   * 5b. isValidHanzi & isCompositeDuplicateMatch
+   * --------------------------------------------------------------------------- */
+  describe('5b. isValidHanzi & isCompositeDuplicateMatch', () => {
+    test('isValidHanzi accepts standard Chinese Han characters and rejects non-Hanzi', () => {
+      assert.strictEqual(isValidHanzi('你好'), true);
+      assert.strictEqual(isValidHanzi('  學習  '), true);
+      assert.strictEqual(isValidHanzi('学'), true);
+
+      assert.strictEqual(isValidHanzi('abc'), false);
+      assert.strictEqual(isValidHanzi('你好123'), false);
+      assert.strictEqual(isValidHanzi('你好。'), false);
+      assert.strictEqual(isValidHanzi('你 好'), false);
+      assert.strictEqual(isValidHanzi(''), false);
+      assert.strictEqual(isValidHanzi(null), false);
+    });
+
+    test('isCompositeDuplicateMatch matches only when all 4 fields match (case-insensitive for pinyin/hanViet)', () => {
+      const existing = {
+        vocabId: 1,
+        hanzi: '你好',
+        pinyin: 'nǐ hǎo',
+        pinyinRaw: 'ni hao',
+        meaningHanViet: 'Nhĩ Hảo'
+      };
+
+      assert.strictEqual(
+        isCompositeDuplicateMatch({
+          hanzi: '你好',
+          pinyin: 'Nǐ Hǎo',
+          pinyinRaw: 'ni hao',
+          meaningHanViet: 'nhĩ hảo'
+        }, existing),
+        true
+      );
+
+      // Different tone in accented pinyin -> NOT duplicate
+      assert.strictEqual(
+        isCompositeDuplicateMatch({
+          hanzi: '你好',
+          pinyin: 'nǐ hào',
+          pinyinRaw: 'ni hao',
+          meaningHanViet: 'nhĩ hảo'
+        }, existing),
+        false
+      );
+
+      // Different Nghĩa Hán-Việt -> NOT duplicate
+      assert.strictEqual(
+        isCompositeDuplicateMatch({
+          hanzi: '你好',
+          pinyin: 'nǐ hǎo',
+          pinyinRaw: 'ni hao',
+          meaningHanViet: 'tâm hảo'
+        }, existing),
+        false
+      );
+
+      // Same vocabId excluded in edit mode -> NOT duplicate
+      assert.strictEqual(
+        isCompositeDuplicateMatch({
+          hanzi: '你好',
+          pinyin: 'nǐ hǎo',
+          pinyinRaw: 'ni hao',
+          meaningHanViet: 'nhĩ hảo'
+        }, existing, 1),
+        false
+      );
     });
   });
 

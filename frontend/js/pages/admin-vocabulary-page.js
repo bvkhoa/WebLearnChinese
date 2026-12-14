@@ -50,6 +50,57 @@ export function hasAdminAccess(authManagerInstance = authManager) {
 }
 
 /**
+ * Regex matching valid Chinese CJK Unified Ideographs (Unicode Han script).
+ * Mirrors backend ExcelParserServiceImpl / VocabularyServiceImpl HANZI_CJK_PATTERN.
+ */
+export const HANZI_CJK_REGEX = /^\p{Script=Han}+$/u;
+
+/**
+ * Validates that a Hanzi string contains only standard Chinese Han characters.
+ * Rejects Latin letters, digits, punctuation, spaces, and symbols.
+ *
+ * @param {string} hanzi
+ * @returns {boolean}
+ */
+export function isValidHanzi(hanzi) {
+  if (!hanzi || typeof hanzi !== 'string') return false;
+  const trimmed = hanzi.trim();
+  if (!trimmed) return false;
+  return HANZI_CJK_REGEX.test(trimmed);
+}
+
+/**
+ * Checks whether a candidate vocabulary matches an existing record across all 4 identity fields:
+ * hanzi (exact trimmed), pinyin (case-insensitive with tone marks), pinyinRaw (toneless normalized),
+ * and meaningHanViet (case-insensitive with Vietnamese diacritics).
+ *
+ * @param {object} candidate
+ * @param {object} existingItem
+ * @param {number|string|null} [excludeVocabId=null]
+ * @returns {boolean}
+ */
+export function isCompositeDuplicateMatch(candidate, existingItem, excludeVocabId = null) {
+  if (!candidate || !existingItem) return false;
+  if (excludeVocabId !== null && excludeVocabId !== undefined && String(excludeVocabId).trim() !== '') {
+    if (Number(existingItem.vocabId) === Number(excludeVocabId)) {
+      return false;
+    }
+  }
+  const norm = (val) => (typeof val === 'string' ? val.trim().normalize('NFC') : '');
+  const hanziA = norm(candidate.hanzi);
+  const hanziB = norm(existingItem.hanzi);
+  const pinyinA = norm(candidate.pinyin).toLowerCase();
+  const pinyinB = norm(existingItem.pinyin).toLowerCase();
+  const rawA = toPinyinRaw(candidate.pinyinRaw || candidate.pinyin);
+  const rawB = toPinyinRaw(existingItem.pinyinRaw || existingItem.pinyin);
+  const hvA = norm(candidate.meaningHanViet).toLowerCase();
+  const hvB = norm(existingItem.meaningHanViet).toLowerCase();
+
+  if (!hanziA || !pinyinA || !rawA || !hvA) return false;
+  return hanziA === hanziB && pinyinA === pinyinB && rawA === rawB && hvA === hvB;
+}
+
+/**
  * Converts pinyin with tones (e.g. xué, nǐ, xiū, lǚ, nǚ) to raw toneless pinyin (xue, ni, xiu, lu, nu).
  * Matches backend ExcelParserServiceImpl.toPinyinRaw normalization.
  * 
@@ -129,6 +180,8 @@ export function validateVocabularyForm(data) {
     errors.hanzi = 'Chữ Hán không được để trống';
   } else if (hanzi.length > 50) {
     errors.hanzi = 'Chữ Hán không được vượt quá 50 ký tự';
+  } else if (!isValidHanzi(hanzi)) {
+    errors.hanzi = 'Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn';
   }
 
   // 2. Pinyin validation
@@ -499,6 +552,12 @@ export class AdminVocabularyPageController {
 
     // Search input debounce timer
     this.searchDebounceTimer = null;
+
+    // Real-time duplicate check state
+    this.duplicateCheckTimer = null;
+    this.duplicateCheckAbortController = null;
+    this.duplicateCheckSeq = 0;
+    this.liveDuplicateResult = null;
   }
 
   /**
@@ -552,6 +611,7 @@ export class AdminVocabularyPageController {
       vocabForm: document.getElementById('vocabForm'),
       vocabFormId: document.getElementById('vocabFormId'),
       formGeneralError: document.getElementById('formGeneralError'),
+      formDuplicateAlert: document.getElementById('formDuplicateAlert'),
 
       // Form Inputs
       inputHanzi: document.getElementById('inputHanzi'),
@@ -730,18 +790,46 @@ export class AdminVocabularyPageController {
       });
     }
 
-    // 5. Form input automatic pinyinRaw derivation
+    // 5. Form input automatic pinyinRaw derivation + real-time Hanzi & duplicate validation
+    if (this.elements.inputHanzi) {
+      this.elements.inputHanzi.addEventListener('input', (e) => {
+        if (e.isComposing) return;
+        this.validateHanziInputLive();
+        this.scheduleLiveDuplicateCheck();
+      });
+      this.elements.inputHanzi.addEventListener('compositionend', () => {
+        this.validateHanziInputLive();
+        this.scheduleLiveDuplicateCheck();
+      });
+      this.elements.inputHanzi.addEventListener('blur', () => {
+        this.validateHanziInputLive();
+        this.triggerLiveDuplicateCheck();
+      });
+    }
+
     if (this.elements.inputPinyin) {
       this.elements.inputPinyin.addEventListener('input', (e) => {
         if (!this.pinyinRawTouched && this.elements.inputPinyinRaw) {
           this.elements.inputPinyinRaw.value = toPinyinRaw(e.target.value);
         }
+        if (!e.isComposing) {
+          this.scheduleLiveDuplicateCheck();
+        }
+      });
+      this.elements.inputPinyin.addEventListener('blur', () => {
+        this.triggerLiveDuplicateCheck();
       });
     }
 
     if (this.elements.inputPinyinRaw) {
-      this.elements.inputPinyinRaw.addEventListener('input', () => {
+      this.elements.inputPinyinRaw.addEventListener('input', (e) => {
         this.pinyinRawTouched = true;
+        if (!e.isComposing) {
+          this.scheduleLiveDuplicateCheck();
+        }
+      });
+      this.elements.inputPinyinRaw.addEventListener('blur', () => {
+        this.triggerLiveDuplicateCheck();
       });
     }
 
@@ -751,7 +839,19 @@ export class AdminVocabularyPageController {
           this.elements.inputPinyinRaw.value = toPinyinRaw(this.elements.inputPinyin.value);
           this.pinyinRawTouched = true;
           this.elements.inputPinyinRaw.focus();
+          this.triggerLiveDuplicateCheck();
         }
+      });
+    }
+
+    if (this.elements.inputMeaningHanViet) {
+      this.elements.inputMeaningHanViet.addEventListener('input', (e) => {
+        if (!e.isComposing) {
+          this.scheduleLiveDuplicateCheck();
+        }
+      });
+      this.elements.inputMeaningHanViet.addEventListener('blur', () => {
+        this.triggerLiveDuplicateCheck();
       });
     }
 
@@ -1496,9 +1596,11 @@ export class AdminVocabularyPageController {
   }
 
   /**
-   * Resets form validation error states.
+   * Resets form validation error states and real-time duplicate check state.
    */
   resetFormValidation() {
+    this.clearLiveDuplicateState();
+
     if (this.elements.formGeneralError) {
       this.elements.formGeneralError.classList.add('d-none');
       this.elements.formGeneralError.textContent = '';
@@ -1565,6 +1667,149 @@ export class AdminVocabularyPageController {
 
     if (firstInvalidInput) {
       firstInvalidInput.focus();
+    }
+  }
+
+  /**
+   * Validates the Hanzi input field live while editing in the modal.
+   */
+  validateHanziInputLive() {
+    const inputEl = this.elements.inputHanzi;
+    const errorEl = this.elements.errorHanzi;
+    if (!inputEl || !errorEl) return;
+
+    const hanzi = typeof inputEl.value === 'string' ? inputEl.value.trim() : '';
+    if (!hanzi) {
+      inputEl.classList.remove('is-invalid');
+      errorEl.textContent = '';
+      errorEl.classList.remove('d-block');
+      return;
+    }
+
+    let message = '';
+    if (hanzi.length > 50) {
+      message = 'Chữ Hán không được vượt quá 50 ký tự';
+    } else if (!isValidHanzi(hanzi)) {
+      message = 'Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn';
+    }
+
+    if (message) {
+      inputEl.classList.add('is-invalid');
+      errorEl.textContent = message;
+      errorEl.classList.add('d-block');
+    } else {
+      inputEl.classList.remove('is-invalid');
+      errorEl.textContent = '';
+      errorEl.classList.remove('d-block');
+    }
+  }
+
+  /**
+   * Clears any pending real-time duplicate check timer, request, and alert banner.
+   */
+  clearLiveDuplicateState() {
+    clearTimeout(this.duplicateCheckTimer);
+    this.duplicateCheckTimer = null;
+    if (this.duplicateCheckAbortController) {
+      this.duplicateCheckAbortController.abort();
+      this.duplicateCheckAbortController = null;
+    }
+    this.duplicateCheckSeq += 1;
+    this.liveDuplicateResult = null;
+    if (this.elements.formDuplicateAlert) {
+      this.elements.formDuplicateAlert.classList.add('d-none');
+      this.elements.formDuplicateAlert.textContent = '';
+    }
+  }
+
+  /**
+   * Debounces real-time duplicate vocabulary checking while typing in the 4 identity fields.
+   */
+  scheduleLiveDuplicateCheck() {
+    this.clearLiveDuplicateState();
+    if (this.elements.formGeneralError && !this.elements.formGeneralError.classList.contains('d-none')) {
+      this.elements.formGeneralError.classList.add('d-none');
+      this.elements.formGeneralError.textContent = '';
+    }
+    this.duplicateCheckTimer = setTimeout(() => {
+      this.runLiveDuplicateCheck();
+    }, 350);
+  }
+
+  /**
+   * Immediately executes real-time duplicate vocabulary checking (e.g. on blur).
+   */
+  triggerLiveDuplicateCheck() {
+    clearTimeout(this.duplicateCheckTimer);
+    this.duplicateCheckTimer = null;
+    this.runLiveDuplicateCheck();
+  }
+
+  /**
+   * Queries GET /api/v1/admin/vocabulary/check-duplicate when all 4 identity fields
+   * (hanzi, pinyin, pinyinRaw, meaningHanViet) are populated and Hanzi is valid.
+   */
+  async runLiveDuplicateCheck() {
+    const hanzi = typeof this.elements.inputHanzi?.value === 'string' ? this.elements.inputHanzi.value.trim() : '';
+    const pinyin = typeof this.elements.inputPinyin?.value === 'string' ? this.elements.inputPinyin.value.trim() : '';
+    const pinyinRaw = typeof this.elements.inputPinyinRaw?.value === 'string' ? this.elements.inputPinyinRaw.value.trim() : '';
+    const meaningHanViet = typeof this.elements.inputMeaningHanViet?.value === 'string' ? this.elements.inputMeaningHanViet.value.trim() : '';
+    const editIdStr = this.elements.vocabFormId?.value;
+    const excludeVocabId = editIdStr ? Number(editIdStr) : null;
+
+    if (!hanzi || !pinyin || !pinyinRaw || !meaningHanViet || !isValidHanzi(hanzi)) {
+      this.liveDuplicateResult = null;
+      if (this.elements.formDuplicateAlert) {
+        this.elements.formDuplicateAlert.classList.add('d-none');
+        this.elements.formDuplicateAlert.textContent = '';
+      }
+      return;
+    }
+
+    if (this.duplicateCheckAbortController) {
+      this.duplicateCheckAbortController.abort();
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.duplicateCheckAbortController = controller;
+    const seq = ++this.duplicateCheckSeq;
+
+    try {
+      const params = { hanzi, pinyin, pinyinRaw, meaningHanViet };
+      if (excludeVocabId) {
+        params.excludeVocabId = excludeVocabId;
+      }
+
+      const result = await apiClient('/admin/vocabulary/check-duplicate', {
+        params,
+        signal: controller ? controller.signal : undefined,
+        retry: false,
+        suppressAuthRedirect: true
+      });
+
+      if (seq !== this.duplicateCheckSeq) {
+        return;
+      }
+
+      if (result && result.duplicate) {
+        this.liveDuplicateResult = result;
+        if (this.elements.formDuplicateAlert) {
+          this.elements.formDuplicateAlert.textContent = result.message ||
+            'Từ vựng trùng lặp: đã tồn tại bản ghi có cùng Chữ Hán, Pinyin (có dấu), Pinyin không dấu và Nghĩa Hán-Việt.';
+          this.elements.formDuplicateAlert.classList.remove('d-none');
+        }
+      } else {
+        this.liveDuplicateResult = null;
+        if (this.elements.formDuplicateAlert) {
+          this.elements.formDuplicateAlert.classList.add('d-none');
+          this.elements.formDuplicateAlert.textContent = '';
+        }
+      }
+    } catch (_) {
+      // Background pre-check failure must never block form usage; authoritative POST/PUT enforces 409.
+    } finally {
+      if (this.duplicateCheckAbortController === controller) {
+        this.duplicateCheckAbortController = null;
+      }
     }
   }
 
@@ -1636,6 +1881,10 @@ export class AdminVocabularyPageController {
       const classified = classifyApiError(err, isEdit ? 'update' : 'create');
 
       if (classified.isConflict) {
+        if (this.elements.formDuplicateAlert) {
+          this.elements.formDuplicateAlert.classList.add('d-none');
+          this.elements.formDuplicateAlert.textContent = '';
+        }
         if (this.elements.formGeneralError) {
           this.elements.formGeneralError.textContent = classified.userMessage;
           this.elements.formGeneralError.classList.remove('d-none');
@@ -1768,6 +2017,7 @@ export class AdminVocabularyPageController {
    * Closes the create/edit modal and restores focus.
    */
   closeFormModal() {
+    this.clearLiveDuplicateState();
     this.closeDialog(this.elements.formModal);
     this.restoreFocus();
   }

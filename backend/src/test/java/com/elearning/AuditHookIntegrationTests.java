@@ -250,6 +250,8 @@ class AuditHookIntegrationTests {
         CreateVocabularyRequest createReq = new CreateVocabularyRequest();
         createReq.setHanzi("学");
         createReq.setPinyin("xué");
+        createReq.setPinyinRaw("xue");
+        createReq.setMeaningHanViet("Học");
         createReq.setMeaningVi("học");
 
         Vocabulary created = new Vocabulary();
@@ -257,9 +259,10 @@ class AuditHookIntegrationTests {
         created.setHanzi("学");
         created.setPinyin("xué");
         created.setPinyinRaw("xue");
+        created.setMeaningHanViet("Học");
         created.setMeaningVi("học");
 
-        when(vocabularyRepository.findByHanziAndPinyinRaw("学", "xue")).thenReturn(Optional.empty());
+        when(vocabularyRepository.findAllByHanziAndPinyinRaw("学", "xue")).thenReturn(Collections.emptyList());
         when(vocabularyRepository.save(any(Vocabulary.class))).thenReturn(created);
 
         vocabService.createVocabulary(createReq);
@@ -278,6 +281,8 @@ class AuditHookIntegrationTests {
         UpdateVocabularyRequest updateReq = new UpdateVocabularyRequest();
         updateReq.setHanzi("学");
         updateReq.setPinyin("xué");
+        updateReq.setPinyinRaw("xue");
+        updateReq.setMeaningHanViet("Học");
         updateReq.setMeaningVi("học tập");
 
         vocabService.updateVocabulary(101L, updateReq);

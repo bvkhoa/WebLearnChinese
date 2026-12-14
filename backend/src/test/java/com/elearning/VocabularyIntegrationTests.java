@@ -249,9 +249,9 @@ class VocabularyIntegrationTests {
         }
 
         @Test
-        @DisplayName("GIVEN duplicate hanzi and pinyinRaw WHEN POST /api/v1/admin/vocabulary THEN returns 409 Conflict")
+        @DisplayName("GIVEN duplicate 4-field key (hanzi, pinyin, pinyinRaw, meaningHanViet) WHEN POST /api/v1/admin/vocabulary THEN returns 409 Conflict")
         void testAdminCreateVocabularyDuplicateConflict() throws Exception {
-            CreateVocabularyRequest request = new CreateVocabularyRequest("休", "xiū", "xiu", "Hưu", "Nghỉ ngơi");
+            CreateVocabularyRequest request = new CreateVocabularyRequest("休", "xiū", "xiu", "hưu", "Nghỉ ngơi");
 
             mockMvc.perform(post("/api/v1/admin/vocabulary")
                             .header("Authorization", "Bearer " + adminToken)
@@ -259,6 +259,58 @@ class VocabularyIntegrationTests {
                             .content(objectMapper.writeValueAsString(request)))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value("CONFLICT"));
+        }
+
+        @Test
+        @DisplayName("GIVEN same hanzi+pinyinRaw but different accented pinyin or meaningHanViet WHEN POST /api/v1/admin/vocabulary THEN returns 201 Created")
+        void testAdminCreateVocabularyHomographDifferentToneOrHanVietSuccess() throws Exception {
+            CreateVocabularyRequest request = new CreateVocabularyRequest("休", "xiù", "xiu", "Hưu khác", "Nghĩa khác");
+
+            mockMvc.perform(post("/api/v1/admin/vocabulary")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.code").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data.hanzi").value("休"))
+                    .andExpect(jsonPath("$.data.pinyin").value("xiù"));
+        }
+
+        @Test
+        @DisplayName("GIVEN invalid non-Hanzi characters WHEN POST /api/v1/admin/vocabulary THEN returns 400 Bad Request")
+        void testAdminCreateVocabularyInvalidHanziReturns400() throws Exception {
+            CreateVocabularyRequest request = new CreateVocabularyRequest("xiu123", "xiū", "xiu", "Hưu", "Nghỉ ngơi");
+
+            mockMvc.perform(post("/api/v1/admin/vocabulary")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        }
+
+        @Test
+        @DisplayName("GIVEN GET /api/v1/admin/vocabulary/check-duplicate WHEN Admin checks existing vs distinct THEN returns accurate duplicate flag")
+        void testAdminCheckDuplicateVocabulary() throws Exception {
+            mockMvc.perform(get("/api/v1/admin/vocabulary/check-duplicate")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .param("hanzi", "休")
+                            .param("pinyin", "xiū")
+                            .param("pinyinRaw", "xiu")
+                            .param("meaningHanViet", "hưu"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data.duplicate").value(true));
+
+            mockMvc.perform(get("/api/v1/admin/vocabulary/check-duplicate")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .param("hanzi", "休")
+                            .param("pinyin", "xiù")
+                            .param("pinyinRaw", "xiu")
+                            .param("meaningHanViet", "hưu"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data.duplicate").value(false));
         }
 
         @Test

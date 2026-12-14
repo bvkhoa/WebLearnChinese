@@ -39,6 +39,45 @@ import { ApiError } from './api.js';
 
 const STORAGE_KEY = 'ELEARNING_DEMO_DATA';
 const CURRENT_DATASET_VERSION = 14;
+const DEMO_HANZI_REGEX = /^\p{Script=Han}+$/u;
+
+function normalizeDemoPinyinRaw(pinyin) {
+  if (typeof pinyin !== 'string') return '';
+  return pinyin
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[üÜv]/g, 'u')
+    .toLowerCase()
+    .trim();
+}
+
+function normalizeDemoVocabFields(source = {}) {
+  const hanzi = typeof source.hanzi === 'string' ? source.hanzi.trim().normalize('NFC') : '';
+  const pinyin = typeof source.pinyin === 'string' ? source.pinyin.trim().normalize('NFC') : '';
+  const rawSource = typeof source.pinyinRaw === 'string' && source.pinyinRaw.trim() ? source.pinyinRaw : pinyin;
+  const pinyinRaw = normalizeDemoPinyinRaw(rawSource);
+  const meaningHanViet = typeof source.meaningHanViet === 'string' ? source.meaningHanViet.trim().normalize('NFC') : '';
+  return { hanzi, pinyin, pinyinRaw, meaningHanViet };
+}
+
+function findDuplicateDemoVocabulary(vocabList, candidate, excludeId = null) {
+  const target = normalizeDemoVocabFields(candidate);
+  if (!target.hanzi || !target.pinyin || !target.pinyinRaw || !target.meaningHanViet) {
+    return null;
+  }
+  return vocabList.find(v => {
+    if (excludeId && Number(v.vocabId) === Number(excludeId)) return false;
+    const item = normalizeDemoVocabFields(v);
+    return item.hanzi === target.hanzi &&
+      item.pinyin.toLowerCase() === target.pinyin.toLowerCase() &&
+      item.pinyinRaw === target.pinyinRaw &&
+      item.meaningHanViet.toLowerCase() === target.meaningHanViet.toLowerCase();
+  }) || null;
+}
+
+function buildDemoDuplicateMessage(fields) {
+  return `Từ vựng trùng lặp: đã tồn tại bản ghi có cùng Chữ Hán '${fields.hanzi}', Pinyin '${fields.pinyin}', Pinyin không dấu '${fields.pinyinRaw}' và Nghĩa Hán-Việt '${fields.meaningHanViet}'`;
+}
 
 /**
  * Encodes string or object into Base64URL string compliant with JWT standards.
@@ -756,14 +795,44 @@ if (cleanPath === '/auth/logout' && method === 'POST') {
       };
     }
 
+    if ((cleanPath === '/admin/vocabulary/check-duplicate' || cleanPath === '/admin/vocabularies/check-duplicate') && method === 'GET') {
+      const fields = normalizeDemoVocabFields(query);
+      const excludeId = query.excludeVocabId ? parseInt(query.excludeVocabId, 10) : null;
+
+      if (!fields.hanzi || !fields.pinyin || !fields.pinyinRaw || !fields.meaningHanViet || !DEMO_HANZI_REGEX.test(fields.hanzi)) {
+        return { duplicate: false, existingVocabId: null, message: null };
+      }
+
+      const dup = findDuplicateDemoVocabulary(data.vocabulary, fields, excludeId);
+      if (dup) {
+        return {
+          duplicate: true,
+          existingVocabId: dup.vocabId,
+          message: buildDemoDuplicateMessage(fields)
+        };
+      }
+      return { duplicate: false, existingVocabId: null, message: null };
+    }
+
     if ((cleanPath === '/admin/vocabulary' || cleanPath === '/admin/vocabularies') && method === 'POST') {
+      const fields = normalizeDemoVocabFields(body);
+      if (!fields.hanzi || !DEMO_HANZI_REGEX.test(fields.hanzi)) {
+        throw new ApiError('Dữ liệu không hợp lệ', 400, 'VALIDATION_ERROR', [
+          'hanzi: Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn'
+        ]);
+      }
+
+      if (findDuplicateDemoVocabulary(data.vocabulary, fields)) {
+        throw new ApiError(buildDemoDuplicateMessage(fields), 409, 'CONFLICT');
+      }
+
       const nextVocabId = data.vocabulary.reduce((maxId, v) => Math.max(maxId, Number(v.vocabId) || 0), 0) + 1;
       const newVocab = {
         vocabId: nextVocabId,
-        hanzi: body.hanzi || '',
-        pinyin: body.pinyin || '',
-        pinyinRaw: body.pinyinRaw || '',
-        meaningHanViet: body.meaningHanViet || '',
+        hanzi: fields.hanzi,
+        pinyin: fields.pinyin,
+        pinyinRaw: fields.pinyinRaw,
+        meaningHanViet: fields.meaningHanViet,
         meaningVi: body.meaningVi || '',
         hskLevel: body.hskLevel ? parseInt(body.hskLevel, 10) : 1,
         hskStandard: body.hskStandard || 'HSK 3.0',
@@ -784,7 +853,31 @@ if (cleanPath === '/auth/logout' && method === 'POST') {
       const index = data.vocabulary.findIndex(v => v.vocabId === id);
       if (method === 'PUT') {
         if (index >= 0) {
-          data.vocabulary[index] = { ...data.vocabulary[index], ...body };
+          const fields = normalizeDemoVocabFields({
+            hanzi: body.hanzi ?? data.vocabulary[index].hanzi,
+            pinyin: body.pinyin ?? data.vocabulary[index].pinyin,
+            pinyinRaw: body.pinyinRaw ?? data.vocabulary[index].pinyinRaw,
+            meaningHanViet: body.meaningHanViet ?? data.vocabulary[index].meaningHanViet
+          });
+
+          if (!fields.hanzi || !DEMO_HANZI_REGEX.test(fields.hanzi)) {
+            throw new ApiError('Dữ liệu không hợp lệ', 400, 'VALIDATION_ERROR', [
+              'hanzi: Chữ Hán chứa ký tự không hợp lệ, bắt buộc phải là chữ Hán chuẩn'
+            ]);
+          }
+
+          if (findDuplicateDemoVocabulary(data.vocabulary, fields, id)) {
+            throw new ApiError(buildDemoDuplicateMessage(fields), 409, 'CONFLICT');
+          }
+
+          data.vocabulary[index] = {
+            ...data.vocabulary[index],
+            ...body,
+            hanzi: fields.hanzi,
+            pinyin: fields.pinyin,
+            pinyinRaw: fields.pinyinRaw,
+            meaningHanViet: fields.meaningHanViet
+          };
           if (Array.isArray(body.radicalIds)) {
             data.vocabulary[index].radicalIds = body.radicalIds.map(Number).filter(n => n > 0);
           }

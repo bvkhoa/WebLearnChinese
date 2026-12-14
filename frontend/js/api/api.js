@@ -391,7 +391,9 @@ export async function apiClient(endpoint, options = {}) {
         // Fallback if body is not JSON
       }
 
-      authManager.handleUnauthorized();
+      if (!options.suppressAuthRedirect) {
+        authManager.handleUnauthorized();
+      }
       throw new ApiError(errMessage, 401, code, errors);
     }
 

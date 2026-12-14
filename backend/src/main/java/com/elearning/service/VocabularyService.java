@@ -2,6 +2,7 @@ package com.elearning.service;
 
 import com.elearning.dto.request.VocabularySearchCriteria;
 import com.elearning.dto.response.VocabularyDetailResponse;
+import com.elearning.dto.response.VocabularyDuplicateCheckResponse;
 import com.elearning.dto.response.VocabularyResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -63,6 +64,20 @@ public interface VocabularyService {
      *                                                  or hanzi+pinyinRaw conflicts (CONFLICT)
      */
     VocabularyDetailResponse updateVocabulary(Long vocabId, com.elearning.dto.request.UpdateVocabularyRequest request);
+
+    /**
+     * Checks whether a vocabulary entry with the same composite 4-field identity
+     * (hanzi, pinyin, pinyinRaw, meaningHanViet) already exists.
+     *
+     * @param hanzi Chinese characters
+     * @param pinyin accented pinyin
+     * @param pinyinRaw toneless pinyin (derived from pinyin if blank)
+     * @param meaningHanViet Sino-Vietnamese meaning
+     * @param excludeVocabId optional vocabId to exclude (for update mode)
+     * @return {@link VocabularyDuplicateCheckResponse}
+     */
+    VocabularyDuplicateCheckResponse checkDuplicateVocabulary(String hanzi, String pinyin, String pinyinRaw,
+                                                              String meaningHanViet, Long excludeVocabId);
 
     /**
      * Deletes a vocabulary record by its ID (Admin-only).

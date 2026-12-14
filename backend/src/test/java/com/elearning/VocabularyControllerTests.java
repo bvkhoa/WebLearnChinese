@@ -7,6 +7,7 @@ import com.elearning.dto.request.CreateVocabularyRequest;
 import com.elearning.dto.request.UpdateVocabularyRequest;
 import com.elearning.dto.request.VocabularySearchCriteria;
 import com.elearning.dto.response.VocabularyDetailResponse;
+import com.elearning.dto.response.VocabularyDuplicateCheckResponse;
 import com.elearning.dto.response.VocabularyResponse;
 import com.elearning.exception.BusinessException;
 import com.elearning.exception.GlobalExceptionHandler;
@@ -198,6 +199,36 @@ class VocabularyControllerTests {
                             .content(objectMapper.writeValueAsString(request)))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        }
+
+        @Test
+        @DisplayName("GIVEN invalid non-Hanzi characters WHEN POST /api/v1/admin/vocabulary THEN returns 400 Bad Request")
+        void testCreateVocabularyInvalidHanzi() throws Exception {
+            CreateVocabularyRequest request = new CreateVocabularyRequest("nihao123", "nǐ hǎo", "ni hao", "Nhĩ Hảo", "Xin chào");
+
+            adminMockMvc.perform(post("/api/v1/admin/vocabulary")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                    .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("hanzi:")));
+        }
+
+        @Test
+        @DisplayName("GIVEN GET /api/v1/admin/vocabulary/check-duplicate WHEN requested THEN returns duplicate status")
+        void testCheckDuplicateVocabulary() throws Exception {
+            when(vocabularyService.checkDuplicateVocabulary("你好", "nǐ hǎo", "ni hao", "nhĩ hảo", null))
+                    .thenReturn(VocabularyDuplicateCheckResponse.duplicateOf(1L, "Từ vựng trùng lặp"));
+
+            adminMockMvc.perform(get("/api/v1/admin/vocabulary/check-duplicate")
+                            .param("hanzi", "你好")
+                            .param("pinyin", "nǐ hǎo")
+                            .param("pinyinRaw", "ni hao")
+                            .param("meaningHanViet", "nhĩ hảo"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value("SUCCESS"))
+                    .andExpect(jsonPath("$.data.duplicate").value(true))
+                    .andExpect(jsonPath("$.data.existingVocabId").value(1));
         }
 
         @Test
