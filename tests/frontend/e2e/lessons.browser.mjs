@@ -167,6 +167,7 @@ describe('Browser E2E: Public Lessons & Lesson Detail (Task 9C.1)', () => {
       // Verify Card Rendering
       const cards = page.locator('.lesson-card');
       assert.strictEqual(await cards.count(), 3);
+      assert.strictEqual(await page.locator('.lesson-card .badge-status-approved').count(), 0, 'Public lesson cards must not show redundant approval status badges');
 
       const firstTitle = await cards.nth(0).locator('.lesson-card-title').textContent();
       assert.ok(firstTitle.includes('Bài 1: Chào hỏi'), `Expected first lesson title, got "${firstTitle}"`);

@@ -310,12 +310,6 @@ export class LessonsPageController {
 
       // Footer: Action button
       const footer = createSafeElement('div', { className: 'lesson-card-footer' });
-      
-      const approvedBadge = createSafeElement('span', {
-        className: 'badge-status badge-status-approved',
-        text: 'Đã duyệt'
-      });
-      footer.appendChild(approvedBadge);
 
       const ctaLink = createSafeElement('a', {
         className: 'btn-chinese-primary py-1 px-3 text-decoration-none small',

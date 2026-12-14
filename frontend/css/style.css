@@ -2025,7 +2025,7 @@ dialog.creator-modal-dialog {
   border-top: 1px solid var(--color-border-subtle);
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 
 /* Breadcrumb Navigation */
