@@ -236,6 +236,16 @@ describe('Task 9F.4 — Admin Vocabulary Pure Logic Unit Tests', () => {
       assert.strictEqual(res.valid, false);
       assert.ok(res.errors.radicalIds);
     });
+
+    test('accepts valid HSK levels (1, 2, 3) and rejects out-of-range values', () => {
+      assert.strictEqual(validateVocabularyForm({ ...validFullData, hskLevel: '1' }).valid, true);
+      assert.strictEqual(validateVocabularyForm({ ...validFullData, hskLevel: 2 }).valid, true);
+      assert.strictEqual(validateVocabularyForm({ ...validFullData, hskLevel: '3' }).valid, true);
+
+      const badHsk = validateVocabularyForm({ ...validFullData, hskLevel: '7' });
+      assert.strictEqual(badHsk.valid, false);
+      assert.ok(badHsk.errors.hskLevel);
+    });
   });
 
   /* ---------------------------------------------------------------------------
@@ -297,6 +307,28 @@ describe('Task 9F.4 — Admin Vocabulary Pure Logic Unit Tests', () => {
       const payload = buildVocabularyPayload(formData);
       assert.deepStrictEqual(payload.radicalIds, [9, 75]);
     });
+
+    test('parses valid hskLevel as integer and normalizes empty/invalid to null', () => {
+      const withHsk = buildVocabularyPayload({
+        hanzi: '书',
+        pinyin: 'shū',
+        pinyinRaw: 'shu',
+        meaningHanViet: 'thư',
+        meaningVi: 'sách',
+        hskLevel: '2'
+      });
+      assert.strictEqual(withHsk.hskLevel, 2);
+
+      const withoutHsk = buildVocabularyPayload({
+        hanzi: '书',
+        pinyin: 'shū',
+        pinyinRaw: 'shu',
+        meaningHanViet: 'thư',
+        meaningVi: 'sách',
+        hskLevel: ''
+      });
+      assert.strictEqual(withoutHsk.hskLevel, null);
+    });
   });
 
   /* ---------------------------------------------------------------------------
@@ -339,6 +371,23 @@ describe('Task 9F.4 — Admin Vocabulary Pure Logic Unit Tests', () => {
         pinyinRaw: 'ni hao',
         meaningHanViet: 'nhĩ hảo',
         meaningVi: 'xin chào',
+        audioUrl: null,
+        videoWritingUrl: null,
+        exampleSentence: null,
+        exampleTranslation: null,
+        radicalIds: [9, 75]
+      };
+      assert.strictEqual(isNoOpUpdate(detail, payload), false);
+    });
+
+    test('returns false when hskLevel changes', () => {
+      const payload = {
+        hanzi: '你好',
+        pinyin: 'nǐ hǎo',
+        pinyinRaw: 'ni hao',
+        meaningHanViet: 'nhĩ hảo',
+        meaningVi: 'xin chào',
+        hskLevel: 2,
         audioUrl: null,
         videoWritingUrl: null,
         exampleSentence: null,

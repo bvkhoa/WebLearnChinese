@@ -187,6 +187,14 @@ export function validateVocabularyForm(data) {
     errors.exampleTranslation = 'Dịch nghĩa câu ví dụ không được vượt quá 500 ký tự';
   }
 
+  // 9.5. HSK Level validation (Optional in payload, 1..3 if provided)
+  if (data.hskLevel !== undefined && data.hskLevel !== null && String(data.hskLevel).trim() !== '') {
+    const hskNum = Number(data.hskLevel);
+    if (!Number.isInteger(hskNum) || hskNum < 1 || hskNum > 3) {
+      errors.hskLevel = 'Cấp độ HSK phải từ 1 đến 3';
+    }
+  }
+
   // 10. Radical IDs validation (Optional, all must be positive integers)
   if (Array.isArray(data.radicalIds)) {
     for (const rId of data.radicalIds) {
@@ -236,12 +244,21 @@ export function buildVocabularyPayload(formData) {
       .sort((a, b) => a - b);
   }
 
+  let hskLevel = null;
+  if (formData.hskLevel !== undefined && formData.hskLevel !== null && String(formData.hskLevel).trim() !== '') {
+    const parsedHsk = Number(formData.hskLevel);
+    if (Number.isInteger(parsedHsk) && parsedHsk >= 1 && parsedHsk <= 3) {
+      hskLevel = parsedHsk;
+    }
+  }
+
   return {
     hanzi,
     pinyin,
     pinyinRaw,
     meaningHanViet,
     meaningVi,
+    hskLevel,
     audioUrl: audioUrl.length > 0 ? audioUrl : null,
     videoWritingUrl: videoWritingUrl.length > 0 ? videoWritingUrl : null,
     exampleSentence: exampleSentence.length > 0 ? exampleSentence : null,
@@ -267,6 +284,7 @@ export function isNoOpUpdate(currentDetail, newPayload) {
   if (!eq(currentDetail.pinyinRaw, newPayload.pinyinRaw)) return false;
   if (!eq(currentDetail.meaningHanViet, newPayload.meaningHanViet)) return false;
   if (!eq(currentDetail.meaningVi, newPayload.meaningVi)) return false;
+  if ((currentDetail.hskLevel ?? null) !== (newPayload.hskLevel ?? null)) return false;
   if (!eq(currentDetail.audioUrl, newPayload.audioUrl)) return false;
   if (!eq(currentDetail.videoWritingUrl, newPayload.videoWritingUrl)) return false;
   if (!eq(currentDetail.exampleSentence, newPayload.exampleSentence)) return false;
@@ -542,6 +560,7 @@ export class AdminVocabularyPageController {
       btnDerivePinyinRaw: document.getElementById('btnDerivePinyinRaw'),
       inputMeaningHanViet: document.getElementById('inputMeaningHanViet'),
       inputMeaningVi: document.getElementById('inputMeaningVi'),
+      inputHskLevel: document.getElementById('inputHskLevel'),
       inputAudioUrl: document.getElementById('inputAudioUrl'),
       btnChooseAudioFile: document.getElementById('btnChooseAudioFile'),
       btnPreviewAudio: document.getElementById('btnPreviewAudio'),
@@ -557,6 +576,7 @@ export class AdminVocabularyPageController {
       errorPinyinRaw: document.getElementById('errorPinyinRaw'),
       errorMeaningHanViet: document.getElementById('errorMeaningHanViet'),
       errorMeaningVi: document.getElementById('errorMeaningVi'),
+      errorHskLevel: document.getElementById('errorHskLevel'),
       errorAudioUrl: document.getElementById('errorAudioUrl'),
       errorVideoWritingUrl: document.getElementById('errorVideoWritingUrl'),
       errorExampleSentence: document.getElementById('errorExampleSentence'),
@@ -1220,6 +1240,9 @@ export class AdminVocabularyPageController {
     if (this.elements.vocabForm) {
       this.elements.vocabForm.reset();
     }
+    if (this.elements.inputHskLevel) {
+      this.elements.inputHskLevel.value = '1';
+    }
     if (this.elements.radicalFilterInput) {
       this.elements.radicalFilterInput.value = '';
     }
@@ -1277,6 +1300,7 @@ export class AdminVocabularyPageController {
       if (this.elements.inputPinyinRaw) this.elements.inputPinyinRaw.value = detail.pinyinRaw || '';
       if (this.elements.inputMeaningHanViet) this.elements.inputMeaningHanViet.value = detail.meaningHanViet || '';
       if (this.elements.inputMeaningVi) this.elements.inputMeaningVi.value = detail.meaningVi || '';
+      if (this.elements.inputHskLevel) this.elements.inputHskLevel.value = detail.hskLevel ? String(detail.hskLevel) : '';
       if (this.elements.inputAudioUrl) this.elements.inputAudioUrl.value = detail.audioUrl || '';
       if (this.elements.inputVideoWritingUrl) this.elements.inputVideoWritingUrl.value = detail.videoWritingUrl || '';
       if (this.elements.inputExampleSentence) this.elements.inputExampleSentence.value = detail.exampleSentence || '';
@@ -1481,7 +1505,7 @@ export class AdminVocabularyPageController {
     }
 
     const fieldErrorKeys = [
-      'Hanzi', 'Pinyin', 'PinyinRaw', 'MeaningHanViet', 'MeaningVi',
+      'Hanzi', 'Pinyin', 'PinyinRaw', 'MeaningHanViet', 'MeaningVi', 'HskLevel',
       'AudioUrl', 'VideoWritingUrl', 'ExampleSentence', 'ExampleTranslation'
     ];
 
@@ -1513,6 +1537,7 @@ export class AdminVocabularyPageController {
       pinyinRaw: { input: this.elements.inputPinyinRaw, error: this.elements.errorPinyinRaw },
       meaningHanViet: { input: this.elements.inputMeaningHanViet, error: this.elements.errorMeaningHanViet },
       meaningVi: { input: this.elements.inputMeaningVi, error: this.elements.errorMeaningVi },
+      hskLevel: { input: this.elements.inputHskLevel, error: this.elements.errorHskLevel },
       audioUrl: { input: this.elements.inputAudioUrl, error: this.elements.errorAudioUrl },
       videoWritingUrl: { input: this.elements.inputVideoWritingUrl, error: this.elements.errorVideoWritingUrl },
       exampleSentence: { input: this.elements.inputExampleSentence, error: this.elements.errorExampleSentence },
@@ -1560,6 +1585,7 @@ export class AdminVocabularyPageController {
       pinyinRaw: this.elements.inputPinyinRaw?.value,
       meaningHanViet: this.elements.inputMeaningHanViet?.value,
       meaningVi: this.elements.inputMeaningVi?.value,
+      hskLevel: this.elements.inputHskLevel?.value,
       audioUrl: this.elements.inputAudioUrl?.value,
       videoWritingUrl: this.elements.inputVideoWritingUrl?.value,
       exampleSentence: this.elements.inputExampleSentence?.value,

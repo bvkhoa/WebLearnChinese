@@ -347,6 +347,7 @@ class VocabularyServiceTests {
         @DisplayName("GIVEN valid request without radicals WHEN createVocabulary THEN creates successfully")
         void testCreateVocabularyWithoutRadicals() {
             CreateVocabularyRequest request = new CreateVocabularyRequest("你", "nǐ", "ni", "Nhĩ", "Bạn");
+            request.setHskLevel(1);
 
             when(vocabularyRepository.findByHanziAndPinyinRaw("你", "ni")).thenReturn(Optional.empty());
             when(vocabularyRepository.save(any(Vocabulary.class))).thenAnswer(inv -> {
@@ -358,6 +359,7 @@ class VocabularyServiceTests {
             VocabularyDetailResponse response = vocabularyService.createVocabulary(request);
 
             assertThat(response.getVocabId()).isEqualTo(11L);
+            assertThat(response.getHskLevel()).isEqualTo(1);
             assertThat(response.getRadicals()).isEmpty();
             verify(vocabularyRepository).save(any(Vocabulary.class));
         }
@@ -416,6 +418,7 @@ class VocabularyServiceTests {
         @DisplayName("GIVEN valid update request WHEN updateVocabulary THEN updates and returns DetailResponse")
         void testUpdateVocabularySuccess() {
             UpdateVocabularyRequest request = new UpdateVocabularyRequest("学", "xué", "xue", "Học", "Học tập, nghiên cứu");
+            request.setHskLevel(2);
             request.setRadicalIds(Set.of(39));
 
             Radical r39 = new Radical(39, "子", "zǐ", "Tử", "Con");
@@ -429,6 +432,7 @@ class VocabularyServiceTests {
 
             assertThat(response.getVocabId()).isEqualTo(1L);
             assertThat(response.getMeaningVi()).isEqualTo("Học tập, nghiên cứu");
+            assertThat(response.getHskLevel()).isEqualTo(2);
             assertThat(response.getRadicals()).hasSize(1);
             assertThat(response.getRadicals().get(0).getRadicalId()).isEqualTo(39);
             verify(vocabularyRepository).save(any(Vocabulary.class));

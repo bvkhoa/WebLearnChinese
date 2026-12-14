@@ -278,7 +278,7 @@
           </div>
 
           <!-- Meaning Han-Viet Field -->
-          <div class="col-sm-6">
+          <div class="col-sm-4">
             <label for="inputMeaningHanViet" class="form-label small fw-semibold text-dark mb-1">
               Nghĩa Hán-Việt <span class="text-danger">*</span>
             </label>
@@ -295,7 +295,7 @@
           </div>
 
           <!-- Meaning Vietnamese Field -->
-          <div class="col-sm-6">
+          <div class="col-sm-5">
             <label for="inputMeaningVi" class="form-label small fw-semibold text-dark mb-1">
               Nghĩa tiếng Việt <span class="text-danger">*</span>
             </label>
@@ -309,6 +309,24 @@
               autocomplete="off"
             >
             <div id="errorMeaningVi" class="invalid-feedback small"></div>
+          </div>
+
+          <!-- HSK Level Field -->
+          <div class="col-sm-3">
+            <label for="inputHskLevel" class="form-label small fw-semibold text-dark mb-1">
+              Cấp độ HSK <span class="text-danger">*</span>
+            </label>
+            <select
+              id="inputHskLevel"
+              class="form-select form-control-chinese"
+              required
+            >
+              <option value="1" selected>HSK 1</option>
+              <option value="2">HSK 2</option>
+              <option value="3">HSK 3</option>
+              <option value="">Chưa phân loại</option>
+            </select>
+            <div id="errorHskLevel" class="invalid-feedback small"></div>
           </div>
 
           <!-- Audio Pronunciation Control -->

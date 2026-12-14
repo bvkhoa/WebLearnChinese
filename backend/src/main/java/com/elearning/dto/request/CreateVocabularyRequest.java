@@ -1,5 +1,7 @@
 package com.elearning.dto.request;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -45,6 +47,10 @@ public class CreateVocabularyRequest {
 
     @Size(max = 500, message = "Dịch nghĩa câu ví dụ không được vượt quá 500 ký tự")
     private String exampleTranslation;
+
+    @Min(value = 1, message = "Cấp độ HSK phải từ 1 đến 3")
+    @Max(value = 3, message = "Cấp độ HSK phải từ 1 đến 3")
+    private Integer hskLevel;
 
     private Set<@NotNull(message = "ID bộ thủ không được để trống") @Positive(message = "ID bộ thủ phải là số nguyên dương") Integer> radicalIds = new HashSet<>();
 
@@ -130,6 +136,14 @@ public class CreateVocabularyRequest {
 
     public void setExampleTranslation(String exampleTranslation) {
         this.exampleTranslation = exampleTranslation;
+    }
+
+    public Integer getHskLevel() {
+        return hskLevel;
+    }
+
+    public void setHskLevel(Integer hskLevel) {
+        this.hskLevel = hskLevel;
     }
 
     public Set<Integer> getRadicalIds() {

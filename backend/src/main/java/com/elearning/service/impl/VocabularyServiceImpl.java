@@ -134,6 +134,7 @@ public class VocabularyServiceImpl implements VocabularyService {
         vocabulary.setVideoWritingUrl(request.getVideoWritingUrl());
         vocabulary.setExampleSentence(request.getExampleSentence());
         vocabulary.setExampleTranslation(request.getExampleTranslation());
+        vocabulary.setHskLevel(request.getHskLevel());
 
         if (request.getRadicalIds() != null && !request.getRadicalIds().isEmpty()) {
             for (Integer radicalId : request.getRadicalIds()) {
@@ -200,6 +201,7 @@ public class VocabularyServiceImpl implements VocabularyService {
         vocabulary.setVideoWritingUrl(request.getVideoWritingUrl());
         vocabulary.setExampleSentence(request.getExampleSentence());
         vocabulary.setExampleTranslation(request.getExampleTranslation());
+        vocabulary.setHskLevel(request.getHskLevel());
 
         // Update radical relationships: clear current and re-add
         Set<Radical> currentRadicals = new HashSet<>(vocabulary.getRadicals());
