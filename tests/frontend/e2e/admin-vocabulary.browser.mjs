@@ -554,6 +554,7 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
               pinyinRaw: 'ni hao',
               meaningHanViet: 'nhĩ hảo',
               meaningVi: 'xin chào',
+              hskLevel: null,
               audioUrl: 'https://example.com/audio/nihao.mp3',
               videoWritingUrl: '/media/video/nihao.mp4',
               exampleSentence: '你好，很高兴认识你。',
@@ -585,6 +586,7 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
             pinyinRaw: putPayload.pinyinRaw,
             meaningHanViet: putPayload.meaningHanViet,
             meaningVi: putPayload.meaningVi,
+            hskLevel: putPayload.hskLevel,
             audioUrl: putPayload.audioUrl,
             videoWritingUrl: putPayload.videoWritingUrl,
             exampleSentence: putPayload.exampleSentence,
@@ -624,8 +626,9 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
       await page.locator('#radCheck-75').check();
       assert.strictEqual(await selectedCount.textContent(), '2 đã chọn');
 
-      // Update meaningVi
+      // Update meaningVi and HSK level
       await page.locator('#inputMeaningVi').fill('xin chào, chào bạn');
+      await page.locator('#inputHskLevel').selectOption('1');
 
       // Submit
       await page.locator('#btnSaveVocab').click();
@@ -635,6 +638,7 @@ describe('Browser E2E: Admin Vocabulary CRUD UI (Task 9F.4)', () => {
 
       // Verify payload sent
       assert.strictEqual(putPayload.meaningVi, 'xin chào, chào bạn');
+      assert.strictEqual(putPayload.hskLevel, 1);
       assert.deepStrictEqual(putPayload.radicalIds, [9, 75]);
 
       // Row reflects new meaning
